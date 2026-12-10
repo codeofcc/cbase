@@ -16,6 +16,7 @@
 | log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
 | codetime | `codetime.h` | 代码段计时（滑动平均） |
 | bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
+| spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
 
 ## 平台
 
