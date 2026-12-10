@@ -38,6 +38,7 @@ static char* getBuffer(size_t len);
 static void returnBuffer(int len);
 static void pushToBuffer(const char* buf, size_t len);
 static int flushBuffer();
+static void _log_flush_atexit(void);
 static TINT writeThread(void* userdata);
 static time_t getSystemTimeMs(void);
 static void getIso8601Format(char* buf, size_t len, time_t time1, int ms);
@@ -60,11 +61,21 @@ void LOG_CONFIG(const char* logDir, int maxSize, int maxBackups, const char* log
 	if (!_isInit)
 	{
 		mutex_create(&_mutex);
+		atexit(_log_flush_atexit);
 		_isInit = 1;
 	}
 }
 
 
+
+static void _log_flush_atexit(void)
+{
+	if (!_isInit)
+		return;
+	mutex_lock(&_mutex);
+	flushBuffer();
+	mutex_unlock(&_mutex);
+}
 
 void _log(const char* file, int line, const char* funcName, int level, const char* label, const char* log, ...)
 {
@@ -106,7 +117,7 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	pushToBuffer(":", 1);
 
 	// 7. 行号部分
-	sprintf(str, "%d", line);
+	snprintf(str, sizeof(str), "%d", line);
 	total_len += strlen(str);
 	pushToBuffer(str, strlen(str));
 
@@ -115,7 +126,7 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	pushToBuffer(" ", 1);
 
 	// 9. 线程ID部分
-	sprintf(str, "%lld", (long long)thread_self_id());
+	snprintf(str, sizeof(str), "%lld", (long long)thread_self_id());
 	total_len += 1; // "<"
 	pushToBuffer("<", 1);
 
@@ -171,7 +182,7 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 			case 1:
 				raise(SIGINT);
 				break;
-#if _DEBUG
+#if defined(_DEBUG) || !defined(NDEBUG)
 			case 2:
 				raise(SIGINT);
 				break;
@@ -240,7 +251,7 @@ static int flushBuffer()
 	size_t size = 0;
 	if (!_fileName[0])
 	{
-		sprintf(_fileName, "%slog.txt", _logDir);
+		snprintf(_fileName, sizeof(_fileName), "%slog.txt", _logDir);
 		createMultiLevelDir(_fileName);
 		if (!_file)
 		{
@@ -277,7 +288,7 @@ static int flushBuffer()
 				char newFileName[1024];
 				time_t time = getSystemTimeMs();
 				getTimeFileFormat(str, 128, time / 1000, time % 1000);
-				sprintf(newFileName, "%s%s.txt", _logDir, str);
+				snprintf(newFileName, sizeof(newFileName), "%s%s.txt", _logDir, str);
 				if (rename(_fileName, newFileName) != 0)
 				{
 					printf("Renamed failed %s.\n", newFileName);
@@ -379,7 +390,7 @@ static void cleanDirectory(const char* path)
 	{
 		char fileName[1024];
 		time_t time = getSystemTimeMs();
-		sprintf(fileName, "%s%s", _logDir, earlyfile);
+		snprintf(fileName, sizeof(fileName), "%s%s", _logDir, earlyfile);
 		DeleteFile(fileName);
 	}
 #else
@@ -413,7 +424,7 @@ static void cleanDirectory(const char* path)
 	{
 		char fileName[1024];
 		time_t time = getSystemTimeMs();
-		sprintf(fileName, "%s%s", _logDir, earlyfile);
+		snprintf(fileName, sizeof(fileName), "%s%s", _logDir, earlyfile);
 		unlink(fileName);
 	}
 #endif

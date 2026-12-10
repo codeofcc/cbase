@@ -306,7 +306,7 @@ void* _map_make(size_t entrySize, const char* keyType, size_t keyOffset, size_t 
 	return NULL;
 }
 
-void _map_ummake(void* entries)
+void _map_unmake(void* entries)
 {
 	Map* _this = (Map*)entries - 1;
 	if (_this->_isStrKey)

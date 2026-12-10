@@ -9,6 +9,10 @@
 ******************************************************************************************************************/
 #ifndef THREAD_H
 #define THREAD_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 #ifdef _WIN32
 #ifndef _WIN32_WINNT
 //使用mingw编译时需要此定义。
@@ -34,7 +38,7 @@ typedef HANDLE Thread;
   * @param ret 返回值，类型未int*
   * @return 0成功，其他值失败
   */
-#define thread_join(thread,ret) WaitForSingleObject(thread, INFINITE); if(ret)GetExitCodeThread(thread,(LPDWORD) ret);CloseHandle(thread)
+#define thread_join(thread,ret) do { WaitForSingleObject(thread, INFINITE); if(ret) GetExitCodeThread(thread, (LPDWORD)(ret)); CloseHandle(thread); } while(0)
   /**
    * @brief 分离线程，会销毁线程句柄，但线程依然执行
    * @param thread 线程句柄,类型为Thread
@@ -52,12 +56,6 @@ typedef HANDLE Thread;
 	 * @return void无返回
 	 */
 #define thread_sleep(ms) Sleep(ms)
-	 // typedef HANDLE  Mutex;
-	 // #define mutex_create(mtx) *(mtx) =CreateMutex(NULL, FALSE, NULL)
-	 // #define mutex_destroy(mtx) CloseHandle(mtx)
-	 // #define mutex_lock(mtx)  WaitForSingleObject(mtx, INFINITE)
-	 // #define mutex_trylock(mtx)   WaitForSingleObject(mtx, 0)
-	 // #define mutex_unlock(mtx)  ReleaseMutex(mtx)
 	 /// @brief 互斥变量
 typedef CRITICAL_SECTION Mutex;
 /**
@@ -138,7 +136,7 @@ typedef CONDITION_VARIABLE Cond;
  * @param cond 条件变量，类型为Cond*
  * @return 0成功，其他值失败
  */
-#define cond_create(cond) 1==0,InitializeConditionVariable(cond)
+#define cond_create(cond) InitializeConditionVariable(cond)
  /**
   * @brief 销毁条件变量
   * @param cond 条件变量，类型为Cond*
@@ -186,7 +184,7 @@ typedef SRWLOCK RWMutex;
   * @param mtx 读写锁变量，类型为RWMutex*
   * @return void无返回
   */
-#define rwmutex_destroy(mtx) 
+#define rwmutex_destroy(mtx) do { (void)(mtx); } while(0)
   /**
    * @brief 获取写锁，阻塞直到获取锁为止
    * @param mtx 读写锁变量，类型为RWMutex*
@@ -231,12 +229,12 @@ typedef SRWLOCK RWMutex;
 typedef pthread_t Thread;
 #define TINT intptr_t
 #define thread_create(tid, callback, arg) pthread_create(tid, 0, (void*(*)(void*))callback, arg)
-#define thread_join(tid,ret) { intptr_t retval;  pthread_join(tid, (void**)&retval); if (ret){*(int*)ret = (int)retval; } }
+#define thread_join(tid,ret) do { intptr_t retval; pthread_join(tid, (void**)&retval); if (ret) { *(int*)ret = (int)retval; } } while(0)
 #define thread_detach(tid) pthread_detach(tid)
 #define thread_self_id() (unsigned long)pthread_self()
-#define thread_sleep(ms){struct timeval delay = {ms / 1000, (ms % 1000) * 1000}; select(0, 0, 0, 0, &delay);}   
+#define thread_sleep(ms) do { struct timeval delay = {(ms) / 1000, ((ms) % 1000) * 1000}; select(0, 0, 0, 0, &delay); } while(0)   
 typedef pthread_mutex_t Mutex;
-#define mutex_create(mtx) {pthread_mutexattr_t attr;pthread_mutexattr_init(&attr);pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);pthread_mutex_init(mtx,&attr);}
+#define mutex_create(mtx) do { pthread_mutexattr_t attr; pthread_mutexattr_init(&attr); pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE); pthread_mutex_init(mtx, &attr); } while(0)
 #define mutex_destroy(mtx) pthread_mutex_destroy(mtx)
 #define mutex_lock(mtx)  pthread_mutex_lock(mtx)
 #define mutex_trylock(mtx)  pthread_mutex_trylock(mtx)==0
@@ -245,7 +243,7 @@ typedef sem_t Sema;
 #define sema_create(sem, initial) sem_init(sem, 0, initial)
 #define sema_destroy(sem)  sem_destroy(sem)
 #define sema_wait(sem)  sem_wait(sem)
-#define sema_trywait(sem)  sem_trywait(&sem)==0
+#define sema_trywait(sem)  sem_trywait(sem)==0
 #if __GLIBC__ >= 2 && __GLIBC_MINOR__ >= 30
 #define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_MONOTONIC, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; *(ret)=sem_clockwait(sem,CLOCK_MONOTONIC, &time);}
 #else
@@ -269,4 +267,9 @@ typedef pthread_rwlock_t RWMutex;
 #define rwmutex_read_trylock(mtx)  pthread_rwlock_tryrdlock(mtx)==0
 #define rwmutex_read_unlock(mtx)  pthread_rwlock_unlock(mtx)
 #endif
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

@@ -1,6 +1,10 @@
 #ifndef OBJPOOL_H
 #define OBJPOOL_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stddef.h>
 
 
@@ -20,7 +24,7 @@
 #define objpool_destroy(pool) _objpool_destroy(pool)
 
 /**
- * @brief 获取一个对象（阻塞）
+ * @brief 获取一个对象（阻塞直到有可用对象）
  * @param pool 对象池指针
  * @return 对象指针，超时返回NULL
  */
@@ -46,14 +50,14 @@
  * @param pool 对象池指针
  * @return 空闲对象数量
  */
-#define objpool_available(pool) (((size_t*)(pool))[0])
+#define objpool_available(pool) _objpool_available(pool)
 
 /**
  * @brief 获取总对象数量
  * @param pool 对象池指针
  * @return 总对象数量
  */
-#define objpool_total(pool) (((size_t*)(pool))[1])
+#define objpool_total(pool) _objpool_total(pool)
 
 // 内部实现函数
 void* _objpool_make(size_t elemSize, void* buffer, int count);
@@ -61,5 +65,11 @@ void _objpool_destroy(void* pool);
 void* _objpool_acquire(void* pool);
 void* _objpool_acquire_timed(void* pool, int ms);
 void _objpool_release(void* pool, void* obj);
+size_t _objpool_available(void* pool);
+size_t _objpool_total(void* pool);
 
+
+#ifdef __cplusplus
+}
+#endif
 #endif // OBJECTPOOL_H

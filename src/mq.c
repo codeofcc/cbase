@@ -42,31 +42,14 @@ size_t _mq_pop_cond_wait(void *queue, size_t elementSize)
     return idx;
 }
 
-size_t _mq_push(void *queue, size_t elementSize, void *array2, size_t array2Size)
+size_t _mq_push(void *queue, size_t elementSize)
 {
     Mq *q = (Mq *)queue - 1;
     size_t pos = q->start + q->length;
     if (pos >= q->capacity)
         pos -= q->capacity;
-    if (array2)
-        memcpy((char *)queue + elementSize * pos, array2, elementSize * array2Size);
-    q->length += array2Size;
-    return pos;
-}
-
-void _mq_push_blocking(void *queue, void *element, size_t elementSize)
-{
-    Mq *q = (Mq *)queue - 1;
-    mutex_lock(&q->_mtx);
-    while (q->length >= q->capacity)
-        cond_wait(&q->_cv, &q->_mtx);
-    size_t pos = q->start + q->length;
-    if (pos >= q->capacity)
-        pos -= q->capacity;
-    memcpy((char *)queue + elementSize * pos, element, elementSize);
     q->length++;
-    cond_broadcast(&q->_cv);
-    mutex_unlock(&q->_mtx);
+    return pos;
 }
 
 size_t _mq_try_push(void *queue, void *element, size_t elementSize)
@@ -105,21 +88,6 @@ size_t _mq_try_pop(void *queue, void *element, size_t elementSize)
     cond_broadcast(&q->_cv);
     mutex_unlock(&q->_mtx);
     return 1;
-}
-
-void _mq_pop_blocking(void *queue, void *element, size_t elementSize)
-{
-    Mq *q = (Mq *)queue - 1;
-    mutex_lock(&q->_mtx);
-    while (!q->length)
-        cond_wait(&q->_cv, &q->_mtx);
-    memcpy(element, (char *)queue + elementSize * q->start, elementSize);
-    q->start++;
-    if (q->start >= q->capacity)
-        q->start -= q->capacity;
-    q->length--;
-    cond_broadcast(&q->_cv);
-    mutex_unlock(&q->_mtx);
 }
 
 void _mq_cond_wait(void *queue)
@@ -182,7 +150,7 @@ static void test1()
         }
     }
     // 队满后再 try_push 应返回 0
-    ret = mq_try_push(q, 100);
+    { int full = 100; ret = mq_try_push(q, full); }
     if (ret)
     {
         printf("test1 error 2\n");

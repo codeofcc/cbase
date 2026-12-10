@@ -1,5 +1,9 @@
 #ifndef CODE_TIME_H
 #define CODE_TIME_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 typedef struct RangeCodeTime
 {
 	double _times[60];
@@ -13,4 +17,9 @@ typedef struct RangeCodeTime
 void rangeCodeTime_reset(RangeCodeTime *rct);
 void rangeCodeTime_begin(RangeCodeTime *rct);
 void rangeCodeTime_end(RangeCodeTime *rct, const char* label);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

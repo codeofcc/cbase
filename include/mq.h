@@ -1,5 +1,9 @@
 #ifndef MQ_H
 #define MQ_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stddef.h>
 #include"thread.h"
 /**
@@ -22,7 +26,7 @@
  * @param q 静态数组
  * @note  数组必须放在结构体中，且上面是Mq变量作为header,需要unmake。
  */
-#define mq_from(q) ((Mq*)q - 1)->length = 0;((Mq*)q - 1)->capacity = sizeof(q) / sizeof(*q); ((Mq*)q - 1)->start = 0; ((Mq*)q - 1)->outside = 1; cond_create(&(((Mq*)q - 1)->_cv)); mutex_create(&(((Mq*)q - 1)->_mtx))
+#define mq_from(q) do { ((Mq*)q - 1)->length = 0; ((Mq*)q - 1)->capacity = sizeof(q) / sizeof(*q); ((Mq*)q - 1)->start = 0; ((Mq*)q - 1)->outside = 1; cond_create(&(((Mq*)q - 1)->_cv)); mutex_create(&(((Mq*)q - 1)->_mtx)); } while(0)
 
 /**
  * @brief 销毁队列
@@ -35,16 +39,16 @@
  * @param q 队列
  * @param e 元素
  */
-#define mq_push(q, e) mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q), 0, 1)] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx))
+#define mq_push(q, e) mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q))] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx))
 
 /**
  * @brief 尝试入队（非阻塞，队满返回0）
  * @param q 队列
  * @param e 元素
- * @return 1成功，0队满。只能用变量接收返回值，不可以用于判断。
+ * @return 1成功，0队满。e 必须是可取地址的左值变量。
  */
 
-#define mq_try_push(q, e)  (mutex_lock(&(((Mq*)q - 1)->_mtx)),((Mq*)q - 1)->length < ((Mq*)q - 1)->capacity? ((q[_mq_push( q, sizeof(*q), 0, 1)] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)),1):0) ;  mutex_unlock(&(((Mq*)q - 1)->_mtx))
+#define mq_try_push(q, e)  _mq_try_push((q), &(e), sizeof(*(q)))
 
 /**
  * @brief 轮询消息（非阻塞，队列空则立即返回）
@@ -78,7 +82,7 @@
  * @brief 清空队列
  * @param q 队列
  */
-#define mq_clear(q) mutex_lock(&(((Mq*)q - 1)->_mtx));((Mq*)q - 1)->length = 0; ((Mq*)q - 1)->start = 0; cond_broadcast(&(((Mq*)q - 1)->_cv));mutex_unlock(&(((Mq*)q - 1)->_mtx)) 
+#define mq_clear(q) do { mutex_lock(&(((Mq*)q - 1)->_mtx)); ((Mq*)q - 1)->length = 0; ((Mq*)q - 1)->start = 0; cond_broadcast(&(((Mq*)q - 1)->_cv)); mutex_unlock(&(((Mq*)q - 1)->_mtx)); } while(0)
 
 
 typedef struct Mq
@@ -95,13 +99,15 @@ typedef struct Mq
 
 void* _mq_make(size_t elementSize, size_t queueCap);
 void _mq_unmake(void* queue);
-size_t _mq_push(void *queue, size_t elementSize, void *array2, size_t array2Size);
+size_t _mq_push(void *queue, size_t elementSize);
 size_t _mq_pop_cond_wait(void* queue, size_t elementSize);
-void _mq_push_blocking(void *queue, void *element, size_t elementSize);
 size_t _mq_try_push(void *queue, void *element, size_t elementSize);
 size_t _mq_try_pop(void *queue, void *element, size_t elementSize);
-void _mq_pop_blocking(void *queue, void *element, size_t elementSize);
 void _mq_cond_wait(void* queue);
 void mq_test();
 
+
+#ifdef __cplusplus
+}
+#endif
 #endif

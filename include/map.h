@@ -1,6 +1,10 @@
 #ifndef MAP_H
 #define MAP_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /**
  * @brief 字典，基于散列表，实现参考C#的Dictionary
  * @author xin 2019.4.3
@@ -49,7 +53,7 @@ typedef struct Map
  * @brief 销毁字典
  * @param map 字典指针
  */
-#define map_unmake(map) _map_ummake(map)
+#define map_unmake(map) _map_unmake(map)
 
 /**
  * @brief 字典长度
@@ -87,7 +91,7 @@ typedef struct Map
  * @param map 字典指针
  * @param k 键
  * @param v [out]值变量的指针
- * @return 非0成功，0失败
+ * @return 非0成功，0失败（失败时 *v 被写为全零值）
  */
 #define map_try_get(map,k,v) (map->key=k,*(v)=map[_map_try_get(map)].value,map->_next)
 
@@ -112,11 +116,15 @@ typedef struct Map
 #define map_is_entry(map) map._hashCode
 
 void *_map_make(size_t entrySize,const char*keyType,size_t keyOffset,size_t keySize,size_t  valueOffset,size_t valueSize);
-void _map_ummake(void *entries);
+void _map_unmake(void *entries);
 size_t _map_add(void **pEntries);
 size_t _map_get(void *entries);
 size_t _map_try_get(void *entries);
 int _map_remove(void *entries);
 void _map_clear(void *entries);
 void map_test();
+
+#ifdef __cplusplus
+}
+#endif
 #endif

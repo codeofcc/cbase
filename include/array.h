@@ -1,5 +1,9 @@
 #ifndef ARRAY_H
 #define ARRAY_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stddef.h>
 
 /**
@@ -23,15 +27,15 @@
 /**
  * @brief 通过静态数组构造数组
  * @param a 静态数组，不需要unmake
- * @note 可以使用append、remove、len、cap，需要自行管理cap,数组必须放在结构体中，且上一面是Array
+ * @note 可以使用append、remove、len、cap，需要自行管理cap,数组必须放在结构体中，且上面是Array
  */
-#define array_from(a) ((Array*)a - 1)->length = 0; ((Array*)a - 1)->capacity = sizeof(a) / sizeof(*a)
+#define array_from(a) do { ((Array*)a - 1)->length = 0; ((Array*)a - 1)->capacity = sizeof(a) / sizeof(*a); } while(0)
 
 /**
  * @brief 销毁数组
  * @param a 数组
  */
-#define array_unmake(a) _array_unmake(a); a = 0
+#define array_unmake(a) do { _array_unmake(a); a = 0; } while(0)
 
 /**
  * @brief 添加元素
@@ -84,4 +88,8 @@ void _array_unmake(void* array);
 size_t _array_append(void** pArray, void* array, size_t elementSize, void* array2, size_t array2Size);
 void _array_remove_at(void* array, size_t elementSize, size_t i);
 void array_test();
+
+#ifdef __cplusplus
+}
+#endif
 #endif

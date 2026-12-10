@@ -31,12 +31,16 @@ size_t _array_append(void **pArray, void *array, size_t elementSize, void *array
 	Array *arr = (Array *)array - 1;
 	if (arr->capacity < arr->length + array2Size)
 	{
-		arr->capacity = _AC_ALIGN((arr->length + array2Size) * 2, sizeof(size_t));
-		if ((arr = realloc(arr, arr->capacity * elementSize + sizeof(Array))) == NULL)
+		size_t newCap = _AC_ALIGN((arr->length + array2Size) * 2, sizeof(size_t));
+		Array *nar = (Array *)realloc(arr, newCap * elementSize + sizeof(Array));
+		if (!nar)
 		{
+			/* OOM：header 保持一致，宏把元素写到旧缓冲的合法槽位（本条丢弃） */
 			printf("out of memory for array realloc\n");
 			return 0;
 		}
+		arr = nar;
+		arr->capacity = newCap;
 		*pArray = array = arr + 1;
 	}
 	size_t pos = arr->length;

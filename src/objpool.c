@@ -8,7 +8,7 @@ typedef struct ObjPool {
     size_t elemSize;
     void* buffer;
     size_t available;
-    void* unused[1];
+    void* unused[]; /* 柔性数组，长度=capacity */
 } ObjPool;
 
 void* _objpool_make(size_t elemSize, void* buffer, int count) {
@@ -19,7 +19,8 @@ void* _objpool_make(size_t elemSize, void* buffer, int count) {
 
     mutex_create(&pool->mtx);
     cond_create(&pool->cond);
-    pool->capacity = pool->elemSize = elemSize;
+    pool->elemSize = elemSize;
+    pool->capacity = (size_t)count;
     pool->buffer = buffer;
     pool->available = count;
 
@@ -32,6 +33,7 @@ void* _objpool_make(size_t elemSize, void* buffer, int count) {
 
 void _objpool_destroy(void* pool) {
     if (!pool) return;
+    cond_destroy(&((ObjPool*)pool)->cond);
     mutex_destroy(&((ObjPool*)pool)->mtx);
     free(pool);
 }
@@ -68,4 +70,14 @@ void _objpool_release(void* pool, void* obj) {
     p->unused[p->available++] = obj;
     cond_post(&p->cond);
     mutex_unlock(&p->mtx);
+}
+
+size_t _objpool_available(void* pool) {
+    if (!pool) return 0;
+    return ((ObjPool*)pool)->available;
+}
+
+size_t _objpool_total(void* pool) {
+    if (!pool) return 0;
+    return ((ObjPool*)pool)->capacity;
 }

@@ -43,7 +43,7 @@ void rangeCodeTime_end(RangeCodeTime *rct,  const char* label)
 	if ((rct->_i) == sizeof(rct->_times) / sizeof(double))
 	{
 		rct->_sum -= rct->_times[0];
-		memmove(rct->_times, rct->_times + 1, sizeof(double) * rct->_i);
+		memmove(rct->_times, rct->_times + 1, sizeof(double) * (rct->_i - 1));
 		rct->_i--;
 	}
 	if (label)

@@ -1,5 +1,9 @@
 #ifndef LOG_H
 #define LOG_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 /************************************************************************
 * @Project:  	log
 * @Decription:  日志
@@ -28,7 +32,7 @@
 /// <param name="logDir">保存路径，多级目录会自动创建，需要/结尾</param>
 /// <param name="maxSize">单个日志文件大小，单位字节，超过会切割文件按时间命名文件</param>
 /// <param name="maxBackups">最大保留日志文件数，超过数量会删除最旧的文件</param>
-/// <param name="logLevel">日志等级，写入文件的等级，值为：panic、panic、dpanic、error、warn、info、debug</param>
+/// <param name="logLevel">日志等级，写入文件的等级，值为：fatal、panic、dpanic、error、warn、info、debug</param>
 void LOG_CONFIG(const char* logDir, int maxSize, int maxBackups, const char* logLevel);
 /// <summary>
 /// 打印日志
@@ -41,11 +45,16 @@ void LOG_CONFIG(const char* logDir, int maxSize, int maxBackups, const char* log
 #define LOG_ERROR(data, ...) _LOG_HELPER(data, 3, "   ERROR  ", ##__VA_ARGS__)
 #define LOG_WARN(data, ...) _LOG_HELPER(data, 4, "   WARN   ", ##__VA_ARGS__)
 #define LOG_INFO(data, ...) _LOG_HELPER(data, 5, "   INFO   ", ##__VA_ARGS__)
-#if _DEBUG
+#if defined(_DEBUG) || !defined(NDEBUG)
 #define LOG_DEBUG(data, ...) _LOG_HELPER(data, 6, "   DEBUG  ", ##__VA_ARGS__)
 #else
 #define LOG_DEBUG(data, ...)
 #endif
 void _log(const char* file, int line, const char* funcName, int level, const char* label, const char* log, ...);
 #define _LOG_HELPER(data, level, label, ...) _log(__FILE__, __LINE__, __FUNCTION__, level, label, data, ##__VA_ARGS__)
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif

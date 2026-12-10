@@ -23,12 +23,16 @@ size_t _queue_push(void **pQueue, void *queue, size_t elementSize, void *array2,
     Queue *q = (Queue *)queue - 1;
     if (q->capacity < q->length + array2Size)
     {
-        q->capacity = _AC_ALIGN((q->length + q->start + array2Size) * 2, sizeof(size_t));
-        if ((q = realloc(q, q->capacity * elementSize + sizeof(Queue))) == NULL)
+        size_t newCap = _AC_ALIGN((q->length + q->start + array2Size) * 2, sizeof(size_t));
+        Queue *nq = (Queue *)realloc(q, newCap * elementSize + sizeof(Queue));
+        if (!nq)
         {
+            /* OOM：header 保持一致，宏把元素写到旧缓冲的合法槽位（本条丢弃） */
             printf("out of memory for queue realloc\n");
             return 0;
         }
+        q = nq;
+        q->capacity = newCap;
         *pQueue = queue = q + 1;
         if (q->start) memcpy((char *)queue + elementSize * q->length, queue, elementSize * q->start);
     }

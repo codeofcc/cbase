@@ -1,5 +1,9 @@
 #ifndef QUEUE_H
 #define QUEUE_H
+
+#ifdef __cplusplus
+extern "C" {
+#endif
 #include <stddef.h>
 
 /**
@@ -10,11 +14,6 @@
  * - 添加了peek方法  2026.6.16
  * @note 用法见queue_test
  */
-
-/**
- * @brief 队头标记，用于出队操作
- */
-#define QUEUE_HEAD -1
 
 /**
  * @brief 创建队列
@@ -29,13 +28,13 @@
  * @param q 静态数组，不需要unmake
  * @note 可以使用push、pop、peek、len、cap，需要自行管理cap
  */
-#define queue_from(q) ((Queue*)q - 1)->length = 0;((Queue*)q - 1)->capacity = sizeof(q) / sizeof(*q); ((Queue*)q - 1)->start = 0
+#define queue_from(q) do { ((Queue*)q - 1)->length = 0; ((Queue*)q - 1)->capacity = sizeof(q) / sizeof(*q); ((Queue*)q - 1)->start = 0; } while(0)
 
 /**
  * @brief 销毁队列
  * @param q 队列
  */
-#define queue_unmake(q) _queue_unmake(q); q = 0
+#define queue_unmake(q) do { _queue_unmake(q); q = 0; } while(0)
 
 /**
  * @brief 入队
@@ -55,7 +54,7 @@
 /**
  * @brief 出队
  * @param q 队列
- * @return 队头元素，需要确保len大于0
+ * @return 队头元素，需要确保len大于0；队空时行为未定义（返回队头槽位旧值）
  */
 #define queue_pop(q) (q)[_queue_pop(q, sizeof(*(q)))]
 
@@ -84,7 +83,7 @@
  * @brief 清空队列
  * @param q 队列
  */
-#define queue_clear(q) ((Queue*)q - 1)->length = 0; ((Queue*)q - 1)->start = 0
+#define queue_clear(q) do { ((Queue*)q - 1)->length = 0; ((Queue*)q - 1)->start = 0; } while(0)
 
 typedef struct Queue
 {
@@ -98,5 +97,9 @@ void _queue_unmake(void* queue);
 size_t _queue_push(void** pQueue, void* queue, size_t elementSize, void* array2, size_t array2Size);
 size_t _queue_pop(void* queue, size_t elementSize);
 void queue_test();
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif
