@@ -2094,7 +2094,7 @@ static void test8()
 		A a = { 0 };
 		a = (A){ .a = i, .b = i, .c = i };
 		char key[16];
-		sprintf(key, "key%d", a);
+		sprintf(key, "key%d", a.a);
 		map_add(map3, key, a);
 	}
 	map_clear(map3);

@@ -20,9 +20,10 @@
 
 | 平台 | 编译器 | 状态 |
 |---|---|---|
-| Linux | gcc / clang | ✅ 已实测（构建 + 全部测试通过） |
-| Windows | MSVC (VS2019+) | 源码级支持（`/utf-8` 已由 CMake 处理，编译通过性建议自行验证） |
-| Windows | MinGW-w64 | 源码级支持（thread.h Win32 分支） |
+| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（22 项测试 + ctest + mq 多线程压力全过） |
+| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（22 项测试全过） |
+| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（22 项测试 + mq 多线程压力全过） |
+| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（22 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
@@ -33,7 +34,7 @@
 include(FetchContent)
 FetchContent_Declare(cbase
     GIT_REPOSITORY https://github.com/codeofcc/cbase.git
-    GIT_TAG        v1.0.0   # 或 main
+    GIT_TAG        v1.0.1   # 或 main
 )
 FetchContent_MakeAvailable(cbase)
 

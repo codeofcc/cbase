@@ -115,7 +115,7 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	pushToBuffer(" ", 1);
 
 	// 9. 线程ID部分
-	sprintf(str, "%ld", (int64_t)thread_self_id());
+	sprintf(str, "%lld", (long long)thread_self_id());
 	total_len += 1; // "<"
 	pushToBuffer("<", 1);
 
