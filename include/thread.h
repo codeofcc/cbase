@@ -244,10 +244,17 @@ typedef sem_t Sema;
 #define sema_destroy(sem)  sem_destroy(sem)
 #define sema_wait(sem)  sem_wait(sem)
 #define sema_trywait(sem)  sem_trywait(sem)==0
-/* 统一走 POSIX sem_timedwait（CLOCK_REALTIME，与 cond_wait_time 口径一致）。
- * 不用 glibc 的 sem_clockwait：它是 _GNU_SOURCE 扩展，musl/macOS 没有，
- * 未定义 _GNU_SOURCE 时直接隐式声明编译错误 */
+/* 超时口径分平台：glibc>=2.30 且定义了 _GNU_SOURCE 时走
+ * sem_clockwait(CLOCK_MONOTONIC)，免疫系统时间阶跃（NTP 校正、手动改时、
+ * 休眠恢复校时）造成的超时漂移（回拨多等、前拨提前超时）；
+ * 其余平台（musl/macOS、未定义 _GNU_SOURCE 的 glibc）退回 POSIX
+ * sem_timedwait(CLOCK_REALTIME)。_GNU_SOURCE 守卫保证 sem_clockwait
+ * 声明可见，gcc14+ 不会因隐式声明报错。 */
+#if defined(__GLIBC__) && defined(_GNU_SOURCE) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
+#define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_MONOTONIC, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=sem_clockwait(sem, CLOCK_MONOTONIC, &time);}
+#else
 #define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=sem_timedwait(sem, &time);}
+#endif
 #define sema_post(sem)  sem_post(sem)
 typedef pthread_cond_t Cond;
 #define cond_create(cond) pthread_cond_init(cond,0)

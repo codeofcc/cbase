@@ -90,6 +90,14 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	}
 
 	mutex_lock(&_mutex);
+
+	// 等级过滤前置：被过滤的消息零开销返回（不格式化、不进缓冲、不漏 stdout）
+	if (level > _logLevel)
+	{
+		mutex_unlock(&_mutex);
+		return;
+	}
+
 	time_t time = getSystemTimeMs();
 
 	// 1. 时间戳部分
@@ -170,40 +178,33 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	total_len += 2;
 	pushToBuffer("\r\n", 2);
 
-	if (level <= _logLevel) {
-		if (level <= 3)
-		{
-			flushBuffer();
-			mutex_unlock(&_mutex);
+	if (level <= 3)
+	{
+		flushBuffer();
+		mutex_unlock(&_mutex);
 
-			switch (level) {
-			case 0:
-				exit(1);
-				break;
-			case 1:
-				raise(SIGINT);
-				break;
+		switch (level) {
+		case 0:
+			exit(1);
+			break;
+		case 1:
+			raise(SIGINT);
+			break;
 #if defined(_DEBUG) || !defined(NDEBUG)
-			case 2:
-				raise(SIGINT);
-				break;
+		case 2:
+			raise(SIGINT);
+			break;
 #endif
-			}
-			return;
 		}
-		else if (!_thread)
-		{
-			if (thread_create(&_thread, writeThread, NULL) == 0)
-			{
-				thread_detach(_thread);
-			}
-		}
+		return;
 	}
-	else {
-		char* logStr = getBuffer(0) - total_len;
-		logStr[total_len] = 0;
-		printf("%s", logStr);
-		returnBuffer(total_len);
+
+	if (!_thread)
+	{
+		if (thread_create(&_thread, writeThread, NULL) == 0)
+		{
+			thread_detach(_thread);
+		}
 	}
 
 	mutex_unlock(&_mutex);
@@ -419,7 +420,6 @@ static void cleanDirectory(const char* path)
 	time_t current_time, earliest_time = 0x7FFFFFFFFFFFFFFF;
 	int fileCount = 0;
 	DIR* dir = opendir(path);
-	int file_count = 0;
 	if (!dir)
 		return;
 	struct dirent* entry;

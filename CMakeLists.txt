@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(cbase
-    VERSION 1.0.3
+    VERSION 1.0.4
     DESCRIPTION "C 基础库：map/queue/mq/array/objpool/thread/log/codetime"
     LANGUAGES C)
 
@@ -47,17 +47,32 @@ endif()
 # ------------------------------------------------------------------------------
 if(CBASE_BUILD_TESTS)
     enable_testing()
-    add_executable(cbase_test tests/test_all.c)
+    # 三件套：冒烟（smoke）+ 白盒（whitebox）+ 集成（cbase_test 单元、mq_conc/mq44 并发、log_conc 日志并发）
+    # 时钟行为（clock_test，含 sema_wait_time MONOTONIC/REALTIME 口径）
+    add_executable(cbase_test tests/test_all.c) # 单元测试 27 项
     target_link_libraries(cbase_test PRIVATE cbase)
-    if(MSVC)
-        target_compile_options(cbase_test PRIVATE /utf-8)
-    endif()
     add_test(NAME cbase_test COMMAND cbase_test)
-    add_executable(mq_conc tests/mq_conc.c)
-    target_link_libraries(mq_conc PRIVATE cbase)
+    foreach(t
+        mq_conc         # 4P4C 并发队列契约
+        mq44            # mq_pop 宏死锁回归（无花括号消费者）
+        smoke           # 冒烟测试
+        whitebox        # 白盒测试（内部不变量）
+        log_conc        # 日志并发一致性（ERROR 直写契约）
+        clock_test      # 时钟 API 行为（超时精度/提前唤醒/跨秒进位）
+    )
+        add_executable(${t} tests/${t}.c)
+        target_link_libraries(${t} PRIVATE cbase)
+        add_test(NAME ${t} COMMAND ${t})
+    endforeach()
     if(MSVC)
-        target_compile_options(mq_conc PRIVATE /utf-8)
+        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test)
+            target_compile_options(${t} PRIVATE /utf-8)
+        endforeach()
     endif()
+
+    # 基准测试：手动运行，不进 ctest（数值随负载波动，不判通过/失败）
+    add_executable(bench tests/bench.c)
+    target_link_libraries(bench PRIVATE cbase)
 endif()
 
 # ------------------------------------------------------------------------------

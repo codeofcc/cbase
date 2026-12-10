@@ -38,7 +38,7 @@ size_t _mq_pop_cond_wait(void *queue, size_t elementSize)
     if (q->start >= q->capacity)
         q->start -= q->capacity;
     q->length--;
-    cond_broadcast(&q->_cv);
+    cond_post(&q->_cv);
     return idx;
 }
 
@@ -66,7 +66,7 @@ size_t _mq_try_push(void *queue, void *element, size_t elementSize)
         pos -= q->capacity;
     memcpy((char *)queue + elementSize * pos, element, elementSize);
     q->length++;
-    cond_broadcast(&q->_cv);
+    cond_post(&q->_cv);
     mutex_unlock(&q->_mtx);
     return 1;
 }
@@ -85,7 +85,7 @@ size_t _mq_try_pop(void *queue, void *element, size_t elementSize)
     if (q->start >= q->capacity)
         q->start -= q->capacity;
     q->length--;
-    cond_broadcast(&q->_cv);
+    cond_post(&q->_cv);
     mutex_unlock(&q->_mtx);
     return 1;
 }

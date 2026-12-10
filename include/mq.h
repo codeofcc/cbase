@@ -39,7 +39,7 @@ extern "C" {
  * @param q 队列
  * @param e 元素
  */
-#define mq_push(q, e) (mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q))] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx)))
+#define mq_push(q, e) (mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q))] = e),cond_post(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx)))
 
 /**
  * @brief 尝试入队（非阻塞，队满返回0）
@@ -61,11 +61,21 @@ extern "C" {
 /**
  * @brief 等待消息（阻塞，队列空则等待）
  * @param q 队列
- * @return 出队元素。@note 整宏只能作完整语句使用（`T v = mq_pop(q);`），
- *         不可用于三元/if 条件等子表达式上下文（会产生语法错误）；
- *         元素值为用户数据，用于条件判断需自行与哨兵比较。
+ * @return 出队元素。
+ * @note  GCC/Clang 下为 statement expression：unlock 在表达式内，
+ *        可安全用于任意表达式上下文（含无花括号循环体，如
+ *        `for (...) s += mq_pop(q);`）。
+ * @note  MSVC（无 statement expression）退化为两条语句：
+ *        整宏只能作完整语句使用（`T v = mq_pop(q);`），且循环体
+ *        必须用花括号包住（`for (...) { s += mq_pop(q); }`）——
+ *        无花括号时第二条语句（mutex_unlock）会落在循环之外，
+ *        造成持锁跨轮、唤醒丢失乃至死锁。
  */
+#if defined(_MSC_VER) && !defined(__clang__)
 #define mq_pop(q)  (mutex_lock(&(((Mq*)q - 1)->_mtx)), (q)[_mq_pop_cond_wait(q, sizeof(*q))]); mutex_unlock(&(((Mq*)q - 1)->_mtx))
+#else
+#define mq_pop(q)  __extension__ ({ size_t _mq_i = (mutex_lock(&(((Mq*)q - 1)->_mtx)), _mq_pop_cond_wait(q, sizeof(*q))); __typeof__(*(q)) _mq_v = ((q)[_mq_i]); mutex_unlock(&(((Mq*)q - 1)->_mtx)); _mq_v; })
+#endif
 /**
  * @brief 队列长度
  * @param q 队列
