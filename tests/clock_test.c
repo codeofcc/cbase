@@ -7,9 +7,10 @@
  *          - 其余（musl/macOS/老 glibc/未定义 _GNU_SOURCE）
  *            -> sem_timedwait(CLOCK_REALTIME)
  *        计时一律用 CLOCK_MONOTONIC（与被测口径无关的第三方尺）。
- *        复测（两种口径都要跑）：
- *          gcc -O2 -Iinclude src/*.c tests/clock_test.c -o ct -lpthread && ./ct
- *          gcc -O2 -D_GNU_SOURCE -Iinclude src/*.c tests/clock_test.c -o ct -lpthread && ./ct
+ *        复测（两种口径都要跑，SRC=src 下全部 .c）：
+ *          SRC=$(find src -name '*.c' | tr '\n' ' ')
+ *          gcc -O2 -Iinclude $SRC tests/clock_test.c -o ct -lpthread && ./ct
+ *          gcc -O2 -D_GNU_SOURCE -Iinclude $SRC tests/clock_test.c -o ct -lpthread && ./ct
  *        全过打印 CLOCK-OK 返回 0；失败行以 "clock error:" 开头返回 1。
  */
 #include <stdio.h>
