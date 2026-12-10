@@ -7,9 +7,9 @@
  * 原理：等待线程发起 2000ms 超时等待；主线程 200ms 后把墙钟前拨 +120s。
  *   - MONOTONIC 口径：期限按单调钟计算，阶跃无影响 → 仍在 ~2000ms 返回。
  *   - REALTIME 口径：绝对期限被阶跃"顶进过去" → ~200ms 假超时提前返回。
- * 两种编译口径各验一份（与 clock_test 一致）：
- *   MONOTONIC 侧： gcc -O2 -D_GNU_SOURCE -Iinclude src/*.c tests/step_test.c -o step_gnu -lpthread && sudo ./step_gnu
- *   REALTIME 侧： gcc -O2 -Iinclude src/*.c tests/step_test.c -o step_def -lpthread && sudo ./step_def
+ * 两种编译口径各验一份（与 clock_test 一致），SRC 用 find 展开避免字面通配：
+ *   MONOTONIC 侧： SRC=$(find src -name '*.c'); gcc -O2 -D_GNU_SOURCE -Iinclude $SRC tests/step_test.c -o step_gnu -lpthread && sudo ./step_gnu
+ *   REALTIME 侧： SRC=$(find src -name '*.c'); gcc -O2 -Iinclude $SRC tests/step_test.c -o step_def -lpthread && sudo ./step_def
  * （修复后 Linux 默认编译也走 MONOTONIC：cond 挂 CLOCK_MONOTONIC；sema 无
  *   _GNU_SOURCE 时仍是 REALTIME——该项在默认编译下预期提前返回，作对照。）
  *

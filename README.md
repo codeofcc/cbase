@@ -15,6 +15,7 @@
 | thread | `thread.h` | 跨平台线程/互斥/条件变量/信号量/读写锁封装（Win32 API / pthread） |
 | log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
 | codetime | `codetime.h` | 代码段计时（滑动平均） |
+| bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
 
 ## 平台
 

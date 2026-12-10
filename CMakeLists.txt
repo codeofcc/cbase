@@ -12,6 +12,7 @@ option(CBASE_BUILD_TESTS "Build cbase test executables" OFF)
 # ------------------------------------------------------------------------------
 add_library(cbase
     src/array.c
+    src/bigint.c
     src/codetime.c
     src/log.c
     src/map.c
@@ -59,13 +60,14 @@ if(CBASE_BUILD_TESTS)
         whitebox        # 白盒测试（内部不变量）
         log_conc        # 日志并发一致性（ERROR 直写契约）
         clock_test      # 时钟 API 行为（超时精度/提前唤醒/跨秒进位）
+        bigint_test     # 高精度大整数（uint64 对拍/恒等式/阶乘/错误码）
     )
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE cbase)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
     if(MSVC)
-        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test)
+        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test)
             target_compile_options(${t} PRIVATE /utf-8)
         endforeach()
     endif()
