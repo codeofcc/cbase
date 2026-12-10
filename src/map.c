@@ -590,6 +590,12 @@ typedef struct A
 	char c;
 } A;
 
+/* 结构体键测试辅助：MSVC 下复合字面量 (A){...} 的 padding 字节是栈残留
+ * （2299 实测 a=06 09 00 / b=f2 13 d1），本库键为全字节哈希+memcmp，
+ * padding 差异即不同键。memset 零初始化后逐字段赋值，插入/查询两侧
+ * 字节才一致——README「结构体键」契约的测试侧落地。 */
+#define A_SET(v, _a, _b, _c) do { memset(&(v), 0, sizeof(A)); (v).a = (_a); (v).b = (_b); (v).c = (_c); } while (0)
+
 // make unmake
 static void test1()
 {
@@ -653,9 +659,9 @@ static void test2()
 
 	map(A, double)* map2 = map_make(A, double);
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 
 	map_add(map2, a, 3.14);
@@ -690,7 +696,7 @@ static void test2()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 		if (map_len(map2) != i + 2)
 		{
@@ -730,7 +736,7 @@ static void test2()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -842,9 +848,9 @@ static void test3()
 
 	map(A, double)* map2 = map_make(A, double);
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 
 	if (map_remove(map2, a))
@@ -882,7 +888,7 @@ static void test3()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 		if (!map_remove(map2, a))
 		{
@@ -904,14 +910,14 @@ static void test3()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
 
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		if (!map_remove(map2, a))
 		{
 			printf("test error %d!\n", __LINE__);
@@ -969,7 +975,7 @@ static void test3()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -993,7 +999,7 @@ static void test3()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1002,7 +1008,7 @@ static void test3()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		if (!map_remove(map3, key))
@@ -1096,9 +1102,9 @@ static void test4()
 	map(A, double)* map2 = map_make(A, double);
 	double d1;
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 	A d = { 0 };
 
@@ -1116,7 +1122,7 @@ static void test4()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		double d1;
 		if (map_get(map2, a) != 0)
 		{
@@ -1133,7 +1139,7 @@ static void test4()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 		if (map_get(map2, a) != i)
 		{
@@ -1151,7 +1157,7 @@ static void test4()
 	for (int i = 0; i < 10000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_remove(map2, a);
 		if (map_get(map2, a) != 0)
 		{
@@ -1184,7 +1190,7 @@ static void test4()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		double d1;
 		char key[16];
 		sprintf(key, "key%d", i);
@@ -1203,7 +1209,7 @@ static void test4()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1223,7 +1229,7 @@ static void test4()
 	for (int i = 0; i < 10000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_remove(map3, key);
@@ -1298,9 +1304,9 @@ static void test5()
 
 	map(A, double)* map2 = map_make(A, double);
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 	A d = { 0 };
 
@@ -1315,7 +1321,7 @@ static void test5()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 		map_clear(map2);
 		if (map_get(map2, a) != 0)
@@ -1333,7 +1339,7 @@ static void test5()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
 
@@ -1369,7 +1375,7 @@ static void test5()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1389,7 +1395,7 @@ static void test5()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1516,9 +1522,9 @@ static void test6()
 
 	map(A, double)* map2 = map_make(A, double);
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 	A d = { 0 };
 
@@ -1537,7 +1543,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 
 		if (map_len(map2) != i + 1)
@@ -1555,7 +1561,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
 
@@ -1573,7 +1579,7 @@ static void test6()
 	for (int i = 1000; i < 2000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
 	if (map_len(map2) != 2000)
@@ -1590,7 +1596,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_remove(map2, a);
 	}
 
@@ -1610,7 +1616,7 @@ static void test6()
 	for (int i = 0; i < 10000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
 	if (map_len(map2) != 10000)
@@ -1643,7 +1649,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 
@@ -1664,7 +1670,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1684,7 +1690,7 @@ static void test6()
 	for (int i = 1000; i < 2000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1703,7 +1709,7 @@ static void test6()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_remove(map3, key);
@@ -1725,7 +1731,7 @@ static void test6()
 	for (int i = 0; i < 10000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1815,9 +1821,9 @@ static void test7()
 
 	map(A, double)* map2 = map_make(A, double);
 	A a = { 0 };
-	a = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(a, 1, 123, 'a');
 	A b = { 0 };
-	b = (A){ .a = 1, .b = 123, .c = 'a' };
+	A_SET(b, 1, 123, 'a');
 	A c = { 0 };
 	A d = { 0 };
 
@@ -1833,7 +1839,7 @@ static void test7()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 
 		map_add(map2, a, i);
 	}
@@ -1854,7 +1860,7 @@ static void test7()
 	for (int i = 0; i < 500; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 
 		map_remove(map2, a);
 	}
@@ -1906,7 +1912,7 @@ static void test7()
 	for (int i = 0; i < 1000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -1934,7 +1940,7 @@ static void test7()
 	for (int i = 0; i < 500; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_remove(map3, key);
@@ -2088,7 +2094,7 @@ static void test8()
 	for (int i = 0; i < 100000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", a.a);
 		map_add(map3, key, a);
@@ -2100,7 +2106,7 @@ static void test8()
 	for (int i = 0; i < 100000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
@@ -2112,7 +2118,7 @@ static void test8()
 	for (int i = 0; i < 100000; i++)
 	{
 		A a = { 0 };
-		a = (A){ .a = i, .b = i, .c = i };
+		A_SET(a, i, i, i);
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);

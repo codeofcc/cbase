@@ -55,8 +55,10 @@ static void smoke_mq(void)
     for (int i = 0; i < 8; i++)
         mq_push(q, i);
     CHECK(mq_len(q) == 8);
-    for (int i = 0; i < 8; i++)
-        CHECK(mq_pop(q) == i);
+    for (int i = 0; i < 8; i++) {
+        int v = mq_pop(q); /* MSVC 双语句形态：先赋值再 CHECK（README 契约） */
+        CHECK(v == i);
+    }
     CHECK(mq_len(q) == 0);
     mq_unmake(q);
 }

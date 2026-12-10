@@ -38,6 +38,7 @@ typedef struct Map
  * @param key_type 键类型
  * @param value_type 值类型
  * @note 用法是定义变量：map(int, int) * map1; 必须是指针,可以通过下标访问entries，结合map_cap、map_is_entry和for可以遍历map。
+ * @note 结构体键必须全字节确定（memset 零初始化后逐字段赋值，插入/查询两侧统一）：全字节哈希+memcmp 会把 padding 字节差异当成不同键，复合字面量在 MSVC 下 padding 是栈残留（详见 README 注意事项）。
  */
 #define map(key_type, value_type) struct { size_t _hashCode;size_t _next;key_type key; value_type value; }
 

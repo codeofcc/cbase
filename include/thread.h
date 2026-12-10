@@ -239,6 +239,20 @@ typedef pthread_mutex_t Mutex;
 #define mutex_lock(mtx)  pthread_mutex_lock(mtx)
 #define mutex_trylock(mtx)  pthread_mutex_trylock(mtx)==0
 #define mutex_unlock(mtx)  pthread_mutex_unlock(mtx)      
+/* macOS 无 POSIX sem_timedwait（Apple 从未实现，链接必炸 undefined symbol），
+ * 信号量统一改走 GCD dispatch_semaphore（libSystem 系统库，零第三方依赖）。
+ * 超时口径为相对时间（dispatch_time(NOW,ns)），与 Win32 WaitForSingleObject
+ * 同口径，天然免疫系统时间阶跃；返回值 0 成功/非 0 失败，与 POSIX 一致。 */
+#if defined(__APPLE__)
+#include <dispatch/dispatch.h>
+typedef dispatch_semaphore_t Sema;
+#define sema_create(sem, initial) (*(sem) = dispatch_semaphore_create(initial)) == NULL
+#define sema_destroy(sem)  dispatch_release(*(sem))
+#define sema_wait(sem)  dispatch_semaphore_wait(*(sem), DISPATCH_TIME_FOREVER)
+#define sema_trywait(sem)  dispatch_semaphore_wait(*(sem), DISPATCH_TIME_NOW)==0
+#define sema_wait_time(sem,ms,ret) *(ret)=dispatch_semaphore_wait(*(sem), dispatch_time(DISPATCH_TIME_NOW, (int64_t)(ms) * 1000000LL))
+#define sema_post(sem)  dispatch_semaphore_signal(*(sem))
+#else
 typedef sem_t Sema;
 #define sema_create(sem, initial) sem_init(sem, 0, initial)
 #define sema_destroy(sem)  sem_destroy(sem)
@@ -247,7 +261,7 @@ typedef sem_t Sema;
 /* 超时口径分平台：glibc>=2.30 且定义了 _GNU_SOURCE 时走
  * sem_clockwait(CLOCK_MONOTONIC)，免疫系统时间阶跃（NTP 校正、手动改时、
  * 休眠恢复校时）造成的超时漂移（回拨多等、前拨提前超时）；
- * 其余平台（musl/macOS、未定义 _GNU_SOURCE 的 glibc）退回 POSIX
+ * 其余平台（musl、未定义 _GNU_SOURCE 的 glibc）退回 POSIX
  * sem_timedwait(CLOCK_REALTIME)。_GNU_SOURCE 守卫保证 sem_clockwait
  * 声明可见，gcc14+ 不会因隐式声明报错。 */
 #if defined(__GLIBC__) && defined(_GNU_SOURCE) && (__GLIBC__ > 2 || (__GLIBC__ == 2 && __GLIBC_MINOR__ >= 30))
@@ -256,10 +270,13 @@ typedef sem_t Sema;
 #define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=sem_timedwait(sem, &time);}
 #endif
 #define sema_post(sem)  sem_post(sem)
+#endif /* __APPLE__ */
 typedef pthread_cond_t Cond;
 /* 条件变量超时口径：Linux（glibc>=2.3.3/musl）在创建时挂 CLOCK_MONOTONIC，
  * cond_wait_time 用同一口径计算绝对期限——免疫系统时间阶跃（NTP 校正/手动改时）。
- * macOS 无 pthread_condattr_setclock，回退 REALTIME（墙钟敏感）；Win32 为相对超时免疫。
+ * macOS 无 pthread_condattr_setclock（cond 恒为 REALTIME 口径），但改用
+ * pthread_cond_timedwait_relative_np 相对超时——效果等同 Linux MONOTONIC 分支，
+ * 同样免疫墙钟阶跃；cond_create 保持默认初始化即可。Win32 为相对超时免疫。
  * 两处必须在同一分支：abstime 口径必须匹配 condattr 时钟，否则超时语义错乱。 */
 #if defined(__linux__)
 #define CBASE_COND_MONOTONIC 1
@@ -277,6 +294,9 @@ typedef pthread_cond_t Cond;
 #define cond_wait(cond, mtx) pthread_cond_wait(cond, mtx)
 #if defined(CBASE_COND_MONOTONIC)
 #define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_MONOTONIC, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
+#elif defined(__APPLE__)
+/* 相对超时（不取 now，不涉及任何时钟），Apple 文档化 API。 */
+#define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time; time.tv_sec = (ms / 1000);time.tv_nsec=((ms % 1000)) * 1000000; *(ret)=pthread_cond_timedwait_relative_np(cond, mtx,&time);}
 #else
 #define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
 #endif

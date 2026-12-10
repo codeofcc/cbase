@@ -44,13 +44,16 @@ static void wb_mq_wrap(void)
     for (int i = 0; i < 3; i++)
         mq_push(q, i);
     CHECK(h->length == 3 && h->start == 0);
-    CHECK(mq_pop(q) == 0);
-    CHECK(mq_pop(q) == 1);
-    CHECK(h->start == 2 && h->length == 1);
-    mq_push(q, 30); /* 写槽 (start+length)%cap = (2+1)%3 = 0，绕回 */
-    CHECK(h->length == 2 && h->start == 2 && h->start < h->capacity);
-    CHECK(mq_pop(q) == 2);
-    CHECK(mq_pop(q) == 30);
+    { /* MSVC 双语句形态：mq_pop 不能嵌 CHECK 条件，先赋值再断言（README 契约） */
+        int v;
+        v = mq_pop(q); CHECK(v == 0);
+        v = mq_pop(q); CHECK(v == 1);
+        CHECK(h->start == 2 && h->length == 1);
+        mq_push(q, 30); /* 写槽 (start+length)%cap = (2+1)%3 = 0，绕回 */
+        CHECK(h->length == 2 && h->start == 2 && h->start < h->capacity);
+        v = mq_pop(q); CHECK(v == 2);
+        v = mq_pop(q); CHECK(v == 30);
+    }
     mq_unmake(q);
 }
 
@@ -85,6 +88,7 @@ static void wb_array_growth(void)
     a[1] = 1;
     for (int i = 2; i < 6; i++)
         array_append(a, i);
+    h = (Array *)a - 1; /* 扩容 realloc 可能搬家，旧头指针失效（库契约），重新抓取 */
     CHECK(h->length == 6);
     CHECK(h->capacity >= 6); /* 超出原容量后扩容，容量必须覆盖长度 */
     CHECK(a[5] == 5);

@@ -117,4 +117,10 @@ mq_unmake(mq);
 - `objpool` 的 buffer 由调用方提供且不随 `objpool_destroy` 释放；池满时 `objpool_release` 丢弃该次归还并打印告警（不会越界写），但同对象未满时重复释放无法检出，仍属调用方错误。
 - log 的时间戳时区后缀取本机时区（ISO 8601 偏移，如 `+08:00`）。
 - map 遍历下标从 **1** 开始到 `map_cap()`（0 号槽位保留）。
+- **map 结构体键必须全字节确定**：键按全字节哈希（murmur）+ `memcmp` 判等，结构体 padding 参与其中。**不要把复合字面量直接赋给键变量**（`A a = {0}; a = (A){...};` 在 MSVC 下 padding 是栈残留，同值两变量字节不同即视为不同键，且静默查不到）；正确写法是 `memset` 零初始化后逐字段赋值，插入与查询两侧统一：
+  ```c
+  A k; memset(&k, 0, sizeof k); k.a = 1; k.b = 123; k.c = 'a';
+  map_add(m, k, v);   /* 之后所有 map_get/map_remove 也用同法构造的 k */
+  ```
+  （tests 内置 2299 MSVC 实测证据：两个复合字面量 padding 分别为 `06 09 00`/`f2 13 d1`，`memcmp` 非零。）字符串键（`const char*`）不受影响（按 `strlen` 哈希）。
 - `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。
