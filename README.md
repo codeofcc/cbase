@@ -24,6 +24,7 @@
 | Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（22 项测试全过） |
 | Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（22 项测试 + mq 多线程压力全过） |
 | Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（22 项测试 + mq 多线程压力全过） |
+| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（22 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
