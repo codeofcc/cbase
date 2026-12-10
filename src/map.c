@@ -272,10 +272,6 @@ static void* map_resize(Map* _this, size_t cap)
 			Entry* entry = entries_get_at(_this, entries, i);
 			if (entry->_hashCode)
 			{
-				if (i > _this->capacity)
-				{
-					int a = 5;
-				}
 				size_t bucket = entry->_hashCode % cap + 1;
 				Entry* newBucket = entries_get_at(_this, entries, bucket);
 				entry->_next = buckets[bucket];

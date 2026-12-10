@@ -1,5 +1,6 @@
 #include "objpool.h"
 #include <stdlib.h>
+#include <stdio.h>
 #include "thread.h"
 typedef struct ObjPool {
     size_t capacity;
@@ -67,6 +68,12 @@ void _objpool_release(void* pool, void* obj) {
     ObjPool* p = (ObjPool*)pool;
 
     mutex_lock(&p->mtx);
+    if (p->available >= p->capacity) {
+        /* double-release 防护：满槽时丢弃并报警，避免越界写坏堆 */
+        mutex_unlock(&p->mtx);
+        printf("objpool_release: pool full, object %p dropped\n", obj);
+        return;
+    }
     p->unused[p->available++] = obj;
     cond_post(&p->cond);
     mutex_unlock(&p->mtx);

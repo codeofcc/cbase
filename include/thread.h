@@ -244,17 +244,16 @@ typedef sem_t Sema;
 #define sema_destroy(sem)  sem_destroy(sem)
 #define sema_wait(sem)  sem_wait(sem)
 #define sema_trywait(sem)  sem_trywait(sem)==0
-#if __GLIBC__ >= 2 && __GLIBC_MINOR__ >= 30
-#define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_MONOTONIC, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; *(ret)=sem_clockwait(sem,CLOCK_MONOTONIC, &time);}
-#else
-#define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; *(ret)=sem_timedwait(sem, &time);}
-#endif
+/* 统一走 POSIX sem_timedwait（CLOCK_REALTIME，与 cond_wait_time 口径一致）。
+ * 不用 glibc 的 sem_clockwait：它是 _GNU_SOURCE 扩展，musl/macOS 没有，
+ * 未定义 _GNU_SOURCE 时直接隐式声明编译错误 */
+#define sema_wait_time(sem,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=sem_timedwait(sem, &time);}
 #define sema_post(sem)  sem_post(sem)
 typedef pthread_cond_t Cond;
 #define cond_create(cond) pthread_cond_init(cond,0)
 #define cond_destroy(cond) pthread_cond_destroy(cond)
 #define cond_wait(cond, mtx) pthread_cond_wait(cond, mtx)
-#define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
+#define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
 #define cond_post(cond) pthread_cond_signal(cond)
 #define cond_broadcast(cond) pthread_cond_broadcast(cond)
 typedef pthread_rwlock_t RWMutex;

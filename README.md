@@ -35,7 +35,7 @@
 include(FetchContent)
 FetchContent_Declare(cbase
     GIT_REPOSITORY https://github.com/codeofcc/cbase.git
-    GIT_TAG        v1.0.2   # 或 main
+    GIT_TAG        v1.0.3   # 或 main
 )
 FetchContent_MakeAvailable(cbase)
 
@@ -113,8 +113,8 @@ mq_unmake(mq);
 
 ## 注意事项
 
-- `mq_push` / `mq_pop` 是逗号表达式+额外语句结构，**只能作为独立语句使用**，不能写在 `if (...)` 条件里（头文件已注明）；`mq_try_push(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
-- `objpool` 的 buffer 由调用方提供且不随 `objpool_destroy` 释放；不要对同一对象重复 `objpool_release`。
-- log 的时间戳时区后缀固定为 `+0800`。
+- `mq_pop` 是逗号表达式+额外语句结构，**只能作为独立语句使用**（`int v = mq_pop(q);`），不能写在 `if (...)` 条件等子表达式里（会产生语法错误）；`mq_push` 为单个括号表达式，值无意义。`mq_try_push(q, e)` / `mq_try_pop(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
+- `objpool` 的 buffer 由调用方提供且不随 `objpool_destroy` 释放；池满时 `objpool_release` 丢弃该次归还并打印告警（不会越界写），但同对象未满时重复释放无法检出，仍属调用方错误。
+- log 的时间戳时区后缀取本机时区（ISO 8601 偏移，如 `+08:00`）。
 - map 遍历下标从 **1** 开始到 `map_cap()`（0 号槽位保留）。
 - `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。

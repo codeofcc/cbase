@@ -39,7 +39,7 @@ extern "C" {
  * @param q 队列
  * @param e 元素
  */
-#define mq_push(q, e) mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q))] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx))
+#define mq_push(q, e) (mutex_lock(&(((Mq*)q - 1)->_mtx)),_mq_cond_wait(q),(q[_mq_push(q, sizeof(*q))] = e),cond_broadcast(&(((Mq*)q - 1)->_cv)), mutex_unlock(&(((Mq*)q - 1)->_mtx)))
 
 /**
  * @brief 尝试入队（非阻塞，队满返回0）
@@ -61,9 +61,11 @@ extern "C" {
 /**
  * @brief 等待消息（阻塞，队列空则等待）
  * @param q 队列
- * @return 出队元素，只能用变量接收返回值，不可以用于判断。
+ * @return 出队元素。@note 整宏只能作完整语句使用（`T v = mq_pop(q);`），
+ *         不可用于三元/if 条件等子表达式上下文（会产生语法错误）；
+ *         元素值为用户数据，用于条件判断需自行与哨兵比较。
  */
-#define mq_pop(q)  (mutex_lock(&(((Mq*)q - 1)->_mtx)), (q)[_mq_pop_cond_wait(q, sizeof(*q))]); mutex_unlock(&(((Mq*)q - 1)->_mtx)) 
+#define mq_pop(q)  (mutex_lock(&(((Mq*)q - 1)->_mtx)), (q)[_mq_pop_cond_wait(q, sizeof(*q))]); mutex_unlock(&(((Mq*)q - 1)->_mtx))
 /**
  * @brief 队列长度
  * @param q 队列

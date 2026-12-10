@@ -34,6 +34,7 @@ static FILE* _file = 0;
 static char* _buffer = NULL;
 static size_t _bufferSize = 0;
 static size_t _bufferCapacity = 0;
+static int _writeFailCount = 0;   // 文件连续写失败计数，达 3 次丢弃积压并重建句柄
 static char* getBuffer(size_t len);
 static void returnBuffer(int len);
 static void pushToBuffer(const char* buf, size_t len);
@@ -151,15 +152,15 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 	char* buf = getBuffer(512);
 	int ret = vsnprintf(buf, 512, log, valist);
 
-	if (ret <= 512)
+	if (ret < 512)
 	{
 		total_len += ret; // 累加实际格式化长度
 		returnBuffer(512 - ret);
 	}
 	else
 	{
-		total_len += ret; // 累加实际格式化长度
-		buf = getBuffer(ret - 512);
+		total_len += ret; // 累加实际格式化长度（ret==512 时 vsnprintf 已截断，需完整重写）
+		buf = getBuffer(ret + 1 - 512);
 		vsnprintf(buf, ret + 1, log, valist);
 	}
 
@@ -273,8 +274,19 @@ static int flushBuffer()
 				if (ret <= 0)
 				{
 					printf("Fail to write file: %s .error code:%d\n", _fileName, ret);
+					/* 连续失败 3 次（磁盘满/句柄失效）：丢弃积压防止内存无限增长，
+					 * 并置空句柄让下次 flush 重建文件 */
+					if (++_writeFailCount >= 3)
+					{
+						_writeFailCount = 0;
+						_bufferSize = 0;
+						fclose(_file);
+						_file = NULL;
+						_fileName[0] = 0;
+					}
 					break;
 				}
+				_writeFailCount = 0;
 				pBuf += ret;
 				_bufferSize -= ret;
 			} while (_bufferSize);
@@ -304,9 +316,18 @@ static int flushBuffer()
 static void getIso8601Format(char* buf, size_t len, time_t time1, int ms)
 {
 	struct tm* ptm = localtime(&time1);
-	snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02d.%03d+0800",
+#if defined(_WIN32) || defined(_WIN64)
+	long tzOff;
+	_tzset();
+	tzOff = -_timezone; // 秒（_timezone 为 UTC-本地，取负即本地偏移）
+#else
+	long tzOff = ptm->tm_gmtoff;
+#endif
+	long offSec = tzOff < 0 ? -tzOff : tzOff;
+	snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02ld:%02ld",
 		ptm->tm_year + 1900, ptm->tm_mon + 1, ptm->tm_mday,
-		ptm->tm_hour, ptm->tm_min, ptm->tm_sec, ms);
+		ptm->tm_hour, ptm->tm_min, ptm->tm_sec, ms,
+		tzOff < 0 ? '-' : '+', offSec / 3600, (offSec % 3600) / 60);
 }
 
 static void getTimeFileFormat(char* buf, size_t len, time_t time1, int ms)

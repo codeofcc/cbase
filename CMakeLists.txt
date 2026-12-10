@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(cbase
-    VERSION 1.0.2
+    VERSION 1.0.3
     DESCRIPTION "C 基础库：map/queue/mq/array/objpool/thread/log/codetime"
     LANGUAGES C)
 
@@ -53,6 +53,11 @@ if(CBASE_BUILD_TESTS)
         target_compile_options(cbase_test PRIVATE /utf-8)
     endif()
     add_test(NAME cbase_test COMMAND cbase_test)
+    add_executable(mq_conc tests/mq_conc.c)
+    target_link_libraries(mq_conc PRIVATE cbase)
+    if(MSVC)
+        target_compile_options(mq_conc PRIVATE /utf-8)
+    endif()
 endif()
 
 # ------------------------------------------------------------------------------

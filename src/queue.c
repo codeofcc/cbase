@@ -32,13 +32,28 @@ size_t _queue_push(void **pQueue, void *queue, size_t elementSize, void *array2,
             return 0;
         }
         q = nq;
+        size_t oldCap = q->capacity;
         q->capacity = newCap;
         *pQueue = queue = q + 1;
-        if (q->start) memcpy((char *)queue + elementSize * q->length, queue, elementSize * q->start);
+        /* 搬移环绕头段：尾段 [start, start+tailLen) 已由 realloc 原位保留，
+         * 仅头段 [0, length-tailLen) 需挪到尾段之后（修复：非满环绕时旧代码
+         * 按 start 全量拷到 length 偏移，会覆盖有效元素） */
+        size_t tailLen = q->length < oldCap - q->start ? q->length : oldCap - q->start;
+        if (q->length > tailLen)
+            memcpy((char *)queue + elementSize * (q->start + tailLen), queue, elementSize * (q->length - tailLen));
     }
     size_t pos = q->start + q->length;
     if (pos >= q->capacity) pos -= q->capacity;
-    if (array2) memcpy((char *)queue + elementSize * pos, array2, elementSize * array2Size);
+    if (array2 && array2Size)
+    {
+        /* 批量写跨物理末尾需分段（修复：原实现连续写 array2Size 个，
+         * pos+array2Size 越过 capacity 时越界写堆外内存） */
+        size_t first = q->capacity - pos;
+        if (first > array2Size) first = array2Size;
+        memcpy((char *)queue + elementSize * pos, array2, elementSize * first);
+        if (array2Size > first)
+            memcpy(queue, (const char *)array2 + elementSize * first, elementSize * (array2Size - first));
+    }
     q->length += array2Size;
     return pos;
 }
