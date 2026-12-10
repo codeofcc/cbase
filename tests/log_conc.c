@@ -45,10 +45,23 @@ static int count_lines(const char *needle)
     return n;
 }
 
+/* 跨平台测试目录清理：Windows cmd 无 rm，用 rmdir /s /q */
+static void rm_rf(const char *dir)
+{
+#ifdef _WIN32
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rmdir /s /q \"%s\" >nul 2>&1", dir);
+#else
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "rm -rf \"%s\" >/dev/null 2>&1", dir);
+#endif
+    if (system(cmd) < 0) {}
+}
+
 int main(void)
 {
     int failures = 0;
-    if (system("rm -rf ./lc-log") < 0) {}
+    rm_rf("./lc-log");
     LOG_CONFIG("./lc-log/", 64 * 1024, 4, "error");
 
     Thread t[NTHREAD];
@@ -78,7 +91,7 @@ int main(void)
         }
     }
 
-    if (system("rm -rf ./lc-log") < 0) {}
+    rm_rf("./lc-log");
     if (failures == 0)
     {
         printf("LOGCONC-OK\n");
