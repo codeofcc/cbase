@@ -257,10 +257,29 @@ typedef sem_t Sema;
 #endif
 #define sema_post(sem)  sem_post(sem)
 typedef pthread_cond_t Cond;
+/* 条件变量超时口径：Linux（glibc>=2.3.3/musl）在创建时挂 CLOCK_MONOTONIC，
+ * cond_wait_time 用同一口径计算绝对期限——免疫系统时间阶跃（NTP 校正/手动改时）。
+ * macOS 无 pthread_condattr_setclock，回退 REALTIME（墙钟敏感）；Win32 为相对超时免疫。
+ * 两处必须在同一分支：abstime 口径必须匹配 condattr 时钟，否则超时语义错乱。 */
+#if defined(__linux__)
+#define CBASE_COND_MONOTONIC 1
+#endif
+#if defined(CBASE_COND_MONOTONIC)
+#define cond_create(cond) do { \
+    pthread_condattr_t _cattr; pthread_condattr_init(&_cattr); \
+    pthread_condattr_setclock(&_cattr, CLOCK_MONOTONIC); \
+    pthread_cond_init(cond, &_cattr); pthread_condattr_destroy(&_cattr); \
+} while(0)
+#else
 #define cond_create(cond) pthread_cond_init(cond,0)
+#endif
 #define cond_destroy(cond) pthread_cond_destroy(cond)
 #define cond_wait(cond, mtx) pthread_cond_wait(cond, mtx)
+#if defined(CBASE_COND_MONOTONIC)
+#define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_MONOTONIC, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
+#else
 #define cond_wait_time(cond, mtx,ms,ret)  { struct timespec time;clock_gettime(CLOCK_REALTIME, &time); time.tv_sec += (ms / 1000);time.tv_nsec+=((ms % 1000)) * 1000000; if (time.tv_nsec >= 1000000000) { time.tv_sec += 1; time.tv_nsec -= 1000000000; } *(ret)=pthread_cond_timedwait(cond, mtx,&time);}
+#endif
 #define cond_post(cond) pthread_cond_signal(cond)
 #define cond_broadcast(cond) pthread_cond_broadcast(cond)
 typedef pthread_rwlock_t RWMutex;

@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 
 project(cbase
-    VERSION 1.0.4
+    VERSION 1.0.5
     DESCRIPTION "C 基础库：map/queue/mq/array/objpool/thread/log/codetime"
     LANGUAGES C)
 
@@ -73,6 +73,8 @@ if(CBASE_BUILD_TESTS)
     # 基准测试：手动运行，不进 ctest（数值随负载波动，不判通过/失败）
     add_executable(bench tests/bench.c)
     target_link_libraries(bench PRIVATE cbase)
+    add_executable(step_test tests/step_test.c)  # 手动: sudo ./step_test（需 root 做时钟阶跃）
+    target_link_libraries(step_test PRIVATE cbase)
 endif()
 
 # ------------------------------------------------------------------------------
