@@ -1,0 +1,118 @@
+# cbase — C 语言基础库
+
+跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、代码段计时。
+仅依赖 libc + pthread/Win32 API，C11，无第三方依赖。
+
+## 模块
+
+| 模块 | 头文件 | 说明 |
+|---|---|---|
+| map | `map.h` | 哈希字典（参考 C# Dictionary，泛型宏，支持任意结构体键值、字符串键自动拷贝） |
+| queue | `queue.h` | 循环队列（自动扩容，支持静态数组构造 `queue_from`） |
+| mq | `mq.h` | 线程安全循环消息队列（阻塞/非阻塞 push/pop，静态构造 `mq_from`） |
+| array | `array.h` | 动态数组（append/extend/remove_at，静态构造 `array_from`） |
+| objpool | `objpool.h` | 定长对象池（阻塞/带超时 acquire） |
+| thread | `thread.h` | 跨平台线程/互斥/条件变量/信号量/读写锁封装（Win32 API / pthread） |
+| log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
+| codetime | `codetime.h` | 代码段计时（滑动平均） |
+
+## 平台
+
+| 平台 | 编译器 | 状态 |
+|---|---|---|
+| Linux | gcc / clang | ✅ 已实测（构建 + 全部测试通过） |
+| Windows | MSVC (VS2019+) | 源码级支持（`/utf-8` 已由 CMake 处理，编译通过性建议自行验证） |
+| Windows | MinGW-w64 | 源码级支持（thread.h Win32 分支） |
+| macOS | clang | 源码级支持（pthread 路径，未实测） |
+
+## 接入方式
+
+### 1. FetchContent（推荐）
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(cbase
+    GIT_REPOSITORY https://github.com/codeofcc/cbase.git
+    GIT_TAG        v1.0.0   # 或 main
+)
+FetchContent_MakeAvailable(cbase)
+
+target_link_libraries(你的目标 PRIVATE cbase)   # 或 cbase::cbase
+```
+
+### 2. add_subdirectory（子模块/子目录）
+
+```cmake
+add_subdirectory(cbase)
+target_link_libraries(你的目标 PRIVATE cbase)
+```
+
+### 3. 安装后 find_package
+
+```bash
+cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/your/prefix
+cmake --build build
+cmake --install build
+```
+
+```cmake
+find_package(cbase 1.0 CONFIG REQUIRED)
+target_link_libraries(你的目标 PRIVATE cbase::cbase)
+```
+
+## 构建与测试
+
+```bash
+cmake -S . -B build -DCBASE_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+# 或直接跑 ./build/cbase_test 看各模块 "xxx passed!" 输出
+```
+
+注意：测试桩沿用库内自带的 `*_test()`，失败时只打印 `error`（不改退出码），请以输出中是否出现 `error` 为准。
+
+## 使用示例
+
+```c
+#include "map.h"
+#include "array.h"
+#include "queue.h"
+#include "mq.h"
+
+// 字典：字符串键（自动深拷贝）→ int
+map(const char*, int)* m = map_make(const char*, int);
+map_add(m, "hello", 42);
+int v = map_get(m, "hello");            // 查不到返回零值
+if (!map_try_get(m, "xx", &v)) { /* 未命中 */ }
+map_remove(m, "hello");
+map_unmake(m);
+
+// 遍历：下标 1..cap，map_is_entry 判定是否有效槽位
+for (int i = 1; i <= map_cap(m); i++)
+    if (map_is_entry(m[i])) { /* m[i].key / m[i].value */ }
+
+// 动态数组
+int* a = array_make(int, 0, 0);
+array_append(a, 7);
+array_unmake(a);
+
+// 循环队列（自动扩容）
+int* q = queue_make(int, 10);
+queue_push(q, 1);
+int head = queue_pop(q);
+queue_unmake(q);
+
+// 线程安全消息队列（阻塞式）
+int* mq = mq_make(int, 64);
+mq_push(mq, 1);                          // 队满阻塞
+int msg = mq_pop(mq);                    // 队空阻塞
+mq_unmake(mq);
+```
+
+## 注意事项
+
+- `mq_pop` / `mq_try_push` / `mq_clear` 等宏是"逗号表达式+额外语句"结构，**只能作为独立语句使用**，不能写在 `if (...)` 条件里（头文件已注明）。
+- `objpool_available` / `objpool_total` 两个宏与 `ObjPool` 结构体实际布局不符（读到的是 capacity/Mutex 内部字节），暂勿使用。
+- log 的时间戳时区后缀固定为 `+0800`。
+- map 遍历下标从 **1** 开始到 `map_cap()`（0 号槽位保留）。
+- `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。

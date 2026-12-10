@@ -1,0 +1,137 @@
+#include "queue.h"
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+
+#define _AC_ALIGN(x, a) (((x) + (a) - 1) & ~((a) - 1))
+
+void *_queue_make(size_t elementSize, size_t queueCap)
+{
+    if (!queueCap) queueCap = sizeof(size_t);
+    Queue *q = malloc(elementSize * queueCap + sizeof(Queue));
+    if (q) { q->capacity = queueCap; q->length = 0; q->start = 0; return q + 1; }
+    return NULL;
+}
+
+void _queue_unmake(void *queue)
+{
+    free((Queue *)queue - 1);
+}
+
+size_t _queue_push(void **pQueue, void *queue, size_t elementSize, void *array2, size_t array2Size)
+{
+    Queue *q = (Queue *)queue - 1;
+    if (q->capacity < q->length + array2Size)
+    {
+        q->capacity = _AC_ALIGN((q->length + q->start + array2Size) * 2, sizeof(size_t));
+        if ((q = realloc(q, q->capacity * elementSize + sizeof(Queue))) == NULL)
+        {
+            printf("out of memory for queue realloc\n");
+            return 0;
+        }
+        *pQueue = queue = q + 1;
+        if (q->start) memcpy((char *)queue + elementSize * q->length, queue, elementSize * q->start);
+    }
+    size_t pos = q->start + q->length;
+    if (pos >= q->capacity) pos -= q->capacity;
+    if (array2) memcpy((char *)queue + elementSize * pos, array2, elementSize * array2Size);
+    q->length += array2Size;
+    return pos;
+}
+
+size_t _queue_pop(void *queue, size_t elementSize)
+{
+    Queue *q = (Queue *)queue - 1;
+    if (!q->length) return 0;
+    size_t idx = q->start;
+    q->start++;
+    if (q->start >= q->capacity) q->start -= q->capacity;
+    q->length--;
+    return idx;
+}
+
+static void test0()
+{
+    int *q = queue_make(int, 10);
+
+    for (int i = 0; i < 10; i++) queue_push(q, i);
+    if (queue_len(q) != 10) { printf("test0 error 1\n"); return; }
+
+    for (int i = 0; i < 10; i++)
+    {
+        if (queue_pop(q) != i) { printf("test0 error 2\n"); return; }
+    }
+    if (queue_len(q) != 0) { printf("test0 error 3\n"); return; }
+
+    queue_unmake(q);
+    printf("test0 passed!\n");
+}
+
+static void test1()
+{
+    int *q = queue_make(int, 0);
+
+    for (int i = 0; i < 1000; i++) queue_push(q, i);
+    for (int i = 0; i < 500; i++)
+    {
+        if (queue_pop(q) != i) { printf("test1 error 1\n"); return; }
+    }
+    if (queue_len(q) != 500) { printf("test1 error 2\n"); return; }
+
+    for (int i = 0; i < 500; i++)
+    {
+        if (queue_pop(q) != 500 + i) { printf("test1 error 3\n"); return; }
+    }
+    if (queue_len(q) != 0) { printf("test1 error 4\n"); return; }
+
+    queue_unmake(q);
+    printf("test1 passed!\n");
+}
+
+static void test2()
+{
+    int *q = queue_make(int, 0);
+
+    for (int i = 0; i < 1000; i++) queue_push(q, i);
+    if (queue_len(q) != 1000) { printf("test2 error 1\n"); return; }
+
+    if (queue_peek(q) != 0) { printf("test2 error 2\n"); return; }
+    if (queue_len(q) != 1000) { printf("test2 error 3\n"); return; }
+
+    if (queue_pop(q) != 0) { printf("test2 error 4\n"); return; }
+    if (queue_len(q) != 999) { printf("test2 error 5\n"); return; }
+
+    if (queue_peek(q) != 1) { printf("test2 error 6\n"); return; }
+
+    queue_clear(q);
+    if (queue_len(q) != 0) { printf("test2 error 7\n"); return; }
+
+    queue_unmake(q);
+    printf("test2 passed!\n");
+}
+
+static void test3()
+{
+    typedef struct { Queue _header; int a[20]; } testFrom;
+    testFrom t;
+    queue_from(t.a);
+
+    if (queue_cap(t.a) != 20) { printf("test3 error 1\n"); return; }
+    if (queue_len(t.a) != 0) { printf("test3 error 2\n"); return; }
+
+    for (int i = 0; i < 20; i++) queue_push(t.a, i);
+    if (queue_len(t.a) != 20) { printf("test3 error 3\n"); return; }
+
+    for (int i = 0; i < 20; i++)
+    {
+        if (queue_pop(t.a) != i) { printf("test3 error 4\n"); return; }
+    }
+    if (queue_len(t.a) != 0) { printf("test3 error 5\n"); return; }
+
+    printf("test3 passed!\n");
+}
+
+void queue_test()
+{
+    test0(); test1(); test2(); test3();
+}

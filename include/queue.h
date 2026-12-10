@@ -1,0 +1,102 @@
+#ifndef QUEUE_H
+#define QUEUE_H
+#include <stddef.h>
+
+/**
+ * @brief 循环队列
+ * @author xin 2024.3.25
+ * @note 修改记录:
+ * - 初始化版本   2024.3.25
+ * - 添加了peek方法  2026.6.16
+ * @note 用法见queue_test
+ */
+
+/**
+ * @brief 队头标记，用于出队操作
+ */
+#define QUEUE_HEAD -1
+
+/**
+ * @brief 创建队列
+ * @param t 元素类型
+ * @param cap 容量
+ * @return 队列数组
+ */
+#define queue_make(t, cap) _queue_make(sizeof(t), cap)
+
+/**
+ * @brief 通过静态数组构造队列
+ * @param q 静态数组，不需要unmake
+ * @note 可以使用push、pop、peek、len、cap，需要自行管理cap
+ */
+#define queue_from(q) ((Queue*)q - 1)->length = 0;((Queue*)q - 1)->capacity = sizeof(q) / sizeof(*q); ((Queue*)q - 1)->start = 0
+
+/**
+ * @brief 销毁队列
+ * @param q 队列
+ */
+#define queue_unmake(q) _queue_unmake(q); q = 0
+
+/**
+ * @brief 入队
+ * @param q 队列
+ * @param e 元素
+ */
+#define queue_push(q, e) (_queue_push((void**)(&(q)), (q), sizeof(*(q)), 0, 1), (q)[(((Queue*)(q) - 1)->start + ((Queue*)(q) - 1)->length - 1) % ((Queue*)(q) - 1)->capacity] = e)
+
+/**
+ * @brief 入队数组
+ * @param q 队列
+ * @param e 数组
+ * @param l 长度
+ */
+#define queue_extend(q, e, l) _queue_push((void**)&q, q, sizeof(*q), e, l)
+
+/**
+ * @brief 出队
+ * @param q 队列
+ * @return 队头元素，需要确保len大于0
+ */
+#define queue_pop(q) (q)[_queue_pop(q, sizeof(*(q)))]
+
+/**
+ * @brief 获取队头元素
+ * @param q 队列
+ * @return 队头元素，需要确保len大于0
+ */
+#define queue_peek(q) (q)[((Queue*)q - 1)->start]
+
+/**
+ * @brief 队列长度
+ * @param q 队列
+ * @return 长度
+ */
+#define queue_len(q) ((const Queue*)q - 1)->length
+
+/**
+ * @brief 队列容量
+ * @param q 队列
+ * @return 容量
+ */
+#define queue_cap(q) ((const Queue*)q - 1)->capacity
+
+/**
+ * @brief 清空队列
+ * @param q 队列
+ */
+#define queue_clear(q) ((Queue*)q - 1)->length = 0; ((Queue*)q - 1)->start = 0
+
+typedef struct Queue
+{
+	size_t length;
+	size_t capacity;
+	size_t start;
+} Queue;
+
+void* _queue_make(size_t elementSize, size_t queueCap);
+void _queue_unmake(void* queue);
+size_t _queue_push(void** pQueue, void* queue, size_t elementSize, void* array2, size_t array2Size);
+size_t _queue_pop(void* queue, size_t elementSize);
+void queue_test();
+
+#endif
