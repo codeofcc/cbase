@@ -1,2 +1,3 @@
 version,commit,date,host,compiler,mq_1p1c_ops_s,mq_4p4c_ops_s,map_add_ops_s,map_get_ops_s,queue_pushpop_ops_s,array_append_ops_s,objpool_acqrel_ops_s,sema_roundtrip_ops_s,notes
-v1.0.3+uncommitted,4b049e6,2026-12-10,yanfa-laptop (i7-8750H),gcc 15.2.0 -O2,7793992,3211929,10749020,20068168,159247130,307524355,26235303,1485305,首档基线；含 O1 log 前置过滤/O2 mq signal 保留/sema_wait_time MONOTONIC 双分支修复
+v1.0.3+uncommitted,4b049e6,2026-12-10,«redacted:secret-source»-laptop (i7-8750H),gcc 15.2.0 -O2,7793992,3211929,10749020,20068168,159247130,307524355,26235303,1485305,首档基线；含 O1 log 前置过滤/O2 mq signal 保留/sema_wait_time MONOTONIC 双分支修复
+v1.0.6,c95cc12,2026-12-10,«redacted:secret-source»-laptop (i7-8750H),gcc 15.2.0 -O2,7176034,3322389,13404150,29468189,163914770,307071547,26815362,1599214,macOS sema(dispatch)/cond(relative_np) 修复+map 结构体键契约；主路径未改，map_get 三次 21.0/25.7/29.5M 波动与 v1.0.3 同分布；v1.0.4/v1.0.5 未跑 bench（无数据，不补测）
