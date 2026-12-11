@@ -63,13 +63,14 @@ if(CBASE_BUILD_TESTS)
         clock_test      # 时钟 API 行为（超时精度/提前唤醒/跨秒进位）
         bigint_test     # 高精度大整数（uint64 对拍/恒等式/阶乘/错误码）
         spsc_test       # SPSC 无锁环形缓冲（边界/跨界拒绝/双线程 seq 压测）
+        sort_test       # 泛型排序（asc/desc 按值 + cmp 强类型，对拍 qsort）
     )
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE cbase)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
     if(MSVC)
-        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test)
+        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test sort_test)
             target_compile_options(${t} PRIVATE /utf-8)
         endforeach()
     endif()
