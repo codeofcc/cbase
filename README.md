@@ -18,16 +18,17 @@
 | bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
 | spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
 | sort | `sort.h` | 泛型排序（快排，header-only；`sort_asc`/`sort_desc` 按值、`sort_cmp` 比较函数强类型 `int (*)(const T*, const T*)`，仅完整语句） |
+| datetime | `datetime.h` | UTC 墙钟日期时间（接口参照 Go time 包；ns 表示精度，`int64 sec + int32 nsec` 无 2038 问题，民用历换算纯算术，格式模板制） |
 
 ## 平台
 
 | 平台 | 编译器 | 状态 |
 |---|---|---|
-| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（23 项测试 + ctest + mq 多线程压力全过） |
-| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（23 项测试全过） |
-| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（23 项测试 + mq 多线程压力全过） |
-| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（23 项测试 + mq 多线程压力全过） |
-| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（23 项测试 + mq 多线程压力全过） |
+| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（24 项测试 + ctest + mq 多线程压力全过） |
+| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（24 项测试全过） |
+| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
+| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
+| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
@@ -128,3 +129,4 @@ mq_unmake(mq);
   （tests 内置 2299 MSVC 实测证据：两个复合字面量 padding 分别为 `06 09 00`/`f2 13 d1`，`memcmp` 非零。）字符串键（`const char*`）不受影响（按 `strlen` 哈希）。
 - `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。
 - `sort` 的三个接口均为语句块宏（同 `array_append` 调用点展开思路），仅可作完整语句（`sort_asc(a, n);`），不可用于表达式；`a`、`n` 实参在宏内多次求值，不得带副作用。`sort_cmp` 的比较函数为强类型 `int (*)(const T *, const T *)`（T = 元素类型），返回 qsort 同款语义；排序不稳定，比较须严格弱序。
+- `datetime` 只做 UTC 墙钟（时区/闰秒/单调计时/解析不做）；ns 是表示精度非保证精度（Windows 墙钟实际亚毫秒）。民用历换算为纯算术（Hinnant 算法），`datetime_date` 字段越界按算术外推不校验；`datetime_format` 为模板制（字母 y/m/d/H/M/S/f 连续重复次数 = 输出位数，不足补零、超宽自然展开，其余字符原样），返回 snprintf 语义。

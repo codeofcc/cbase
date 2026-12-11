@@ -14,6 +14,7 @@ add_library(cbase
     src/array.c
     src/bigint.c
     src/codetime.c
+    src/datetime.c
     src/log.c
     src/map.c
     src/mq.c
@@ -64,13 +65,14 @@ if(CBASE_BUILD_TESTS)
         bigint_test     # 高精度大整数（uint64 对拍/恒等式/阶乘/错误码）
         spsc_test       # SPSC 无锁环形缓冲（边界/跨界拒绝/双线程 seq 压测）
         sort_test       # 泛型排序（asc/desc 按值 + cmp 强类型，对拍 qsort）
+        datetime_test   # UTC 日期时间（timegm 对拍/闰日/外推/format 模板）
     )
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE cbase)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
     if(MSVC)
-        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test sort_test)
+        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test sort_test datetime_test)
             target_compile_options(${t} PRIVATE /utf-8)
         endforeach()
     endif()
