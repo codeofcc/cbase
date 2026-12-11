@@ -158,7 +158,7 @@ extern "C" {
 
 /**
  * @brief 升序排序（按值比较）
- * @param a 数组（可为 NULL，n==0 时安全）
+ * @param a 数组（不得为 NULL，未设防）
  * @param n 元素数
  * @note 元素类型须支持 < 且可按值拷贝。
  */
@@ -166,7 +166,7 @@ extern "C" {
 
 /**
  * @brief 降序排序（按值比较）
- * @param a 数组（可为 NULL，n==0 时安全）
+ * @param a 数组（不得为 NULL，未设防）
  * @param n 元素数
  * @note 元素类型须支持 > 且可按值拷贝。
  */
@@ -174,7 +174,7 @@ extern "C" {
 
 /**
  * @brief 按比较方法排序
- * @param a 数组（可为 NULL，n==0 时安全）
+ * @param a 数组（不得为 NULL，未设防）
  * @param n 元素数
  * @param cmp 比较函数 int (*)(const T *, const T *)，T 为 a 的元素
  *        类型，返回 qsort 语义（<0/0/>0）

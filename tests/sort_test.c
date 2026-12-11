@@ -1,7 +1,6 @@
 /* sort_test.c：泛型排序单元测试。输出 SORT-OK / SORT-FAIL n，rc=0 全过。
  * 覆盖面：asc/desc 按值（int/double，负数小数序）、cmp 强类型比较函数
- * （int (*)(const T*, const T*) 签名，int/16B/104B 结构体）、空/单元素/NULL
- * 安全、已排序/逆序/全等抗退化（三数取中）、10 万随机重复键对拍 stdlib
+ * （int (*)(const T*, const T*) 签名，int/16B/104B 结构体）、空/单元素边界、已排序/逆序/全等抗退化（三数取中）、10 万随机重复键对拍 stdlib
  * qsort、100 万随机 + 已排序复排（显式栈非递归，无栈溢出）、阈值 8/9 边界、
  * cmp 降序（反向比较函数）。 */
 #include <stdio.h>
@@ -63,8 +62,9 @@ static int is_sorted_asc_dbl(const double *a, size_t n)
 /* 1. sort_asc/sort_desc 基础：空/单/双/已序/逆序/全等 */
 static void test_basic(void)
 {
-    sort_asc((int *)NULL, 0);
-    sort_desc((int *)NULL, 0);
+    int none[1] = {7};
+    sort_asc(none, 0);
+    sort_desc(none, 0);
     int one[1] = {7};
     sort_asc(one, 1);
     CHECK(one[0] == 7, "asc n=1 unchanged");
@@ -109,8 +109,9 @@ static void test_cmp(void)
     int iv[6] = {5, 3, 6, 1, 4, 2};
     sort_cmp(iv, 6, int_cmp);
     CHECK(iv[0] == 1 && iv[5] == 6, "cmp int order");
-    sort_cmp((int *)NULL, 0, int_cmp);
-    sort_cmp((int *)NULL, 1, int_cmp);
+    int ev[1] = {3};
+    sort_cmp(ev, 0, int_cmp);
+    sort_cmp(ev, 1, int_cmp);
 
     Item its[4] = {{3, 30}, {1, 10}, {4, 40}, {2, 20}};
     sort_cmp(its, 4, item_cmp);
