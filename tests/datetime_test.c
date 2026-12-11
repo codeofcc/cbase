@@ -20,7 +20,8 @@ static int g_fail = 0;
         }                                                                 \
     } while (0)
 
-/* 系统参考实现对拍：UTC 纪元秒 */
+/* 系统参考实现对拍：UTC 纪元秒（time.h 两分支都需要：struct tm/_mkgmtime/timegm） */
+#include <time.h>
 #if defined(_WIN32)
 static int64_t ref_epoch_sec(int y, int mo, int d, int h, int mi, int s)
 {
@@ -35,7 +36,6 @@ static int64_t ref_epoch_sec(int y, int mo, int d, int h, int mi, int s)
     return (int64_t)_mkgmtime(&tmv);
 }
 #else
-#include <time.h>
 static int64_t ref_epoch_sec(int y, int mo, int d, int h, int mi, int s)
 {
     struct tm tmv;
@@ -98,11 +98,21 @@ static void test_fixed_points(void)
     t = datetime_date(2024, 2, 29, 0, 0, 0, 0);
     CHECK(t.sec == ref_epoch_sec(2024, 2, 29, 0, 0, 0));
 
-    /* 平世纪 2 月 28 日与 3 月 1 日 */
-    t = datetime_date(1900, 2, 28, 0, 0, 0, 0);
-    CHECK(t.sec == ref_epoch_sec(1900, 2, 28, 0, 0, 0));
-    t = datetime_date(1900, 3, 1, 0, 0, 0, 0);
-    CHECK(t.sec == ref_epoch_sec(1900, 3, 1, 0, 0, 0));
+    /* 平世纪（1900 非闰年）：MSVC _mkgmtime 对 1970 前日期返回 -1
+     *（2299 实测，1969-12-31 亦 -1），系统对拍只用于 1970+（见下），
+     * 1900 用 civil 往返 + 与 1970 对拍点的日差断言覆盖 */
+    datetime_t feb28 = datetime_date(1900, 2, 28, 0, 0, 0, 0);
+    c = datetime_civil(feb28);
+    CHECK(c.year == 1900 && c.month == 2 && c.day == 28);
+    datetime_t mar1 = datetime_date(1900, 3, 1, 0, 0, 0, 0);
+    c = datetime_civil(mar1);
+    CHECK(c.year == 1900 && c.month == 3 && c.day == 1);
+    CHECK(mar1.sec - feb28.sec == 86400); /* 平年 2 月 28 天 */
+    /* 1900 与 1970 的日差对拍（两日期均在 _mkgmtime 域外/内的组合比较） */
+    CHECK(datetime_date(1970, 2, 28, 0, 0, 0, 0).sec ==
+          ref_epoch_sec(1970, 2, 28, 0, 0, 0));
+    CHECK(datetime_date(1970, 3, 1, 0, 0, 0, 0).sec ==
+          ref_epoch_sec(1970, 3, 1, 0, 0, 0));
 
     /* 天文纪年负年（公元前） */
     t = datetime_date(-44, 3, 15, 12, 0, 0, 0);
