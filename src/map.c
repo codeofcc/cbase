@@ -211,7 +211,7 @@ static void entry_set_key(Map* _this, void* entry, void* key)
 
 /* 工作槽：entries[capacity]（数组末槽）——宏 map_add/get/try_get/remove 把待查/待插键
  * 暂存于此；_map_add/_map_try_get 把结果槽号+1 写回其 _next 字段带回。
- * 有效 entry 槽 = 0..capacity-1，遍历 for (i = 0; i < map_cap(m); i++) 配合 map_is_entry。
+ * 有效 entry 槽 = 0..cap(m)-1，遍历 for (i = 0; i < cap(m); i++) 配合 map_is_entry。
  * 桶数组与槽内 _next 链的指针均存“槽号+1”（0=空/链尾）。 */
 static Entry* map_work_entry(Map* _this, void* entries)
 {

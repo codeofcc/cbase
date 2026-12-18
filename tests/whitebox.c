@@ -6,6 +6,7 @@
  *        复测：cmake --build build-rel && ctest -R whitebox --output-on-failure
  */
 #include <stdio.h>
+#include <stddef.h>
 #include <string.h>
 #include "map.h"
 #include "queue.h"
@@ -135,6 +136,36 @@ static void wb_map_internals(void)
     }
 }
 
+/* W11: 集合统一头 Collection——array/queue/map 的 len/cap 通用访问与布局 */
+static void wb_collection_header(void)
+{
+    /* header 尾部 16 字节 = {length, capacity}，紧邻数据（通用宏 len()/cap() 按此定位） */
+    CHECK(offsetof(Array, length) == 0 && offsetof(Array, capacity) == sizeof(size_t));
+    CHECK(offsetof(Queue, length) == sizeof(Queue) - 2 * sizeof(size_t));
+    CHECK(offsetof(Queue, capacity) == sizeof(Queue) - sizeof(size_t));
+    CHECK(offsetof(Map, length) == sizeof(Map) - 2 * sizeof(size_t));
+    CHECK(offsetof(Map, capacity) == sizeof(Map) - sizeof(size_t));
+    CHECK(sizeof(Array) == sizeof(Collection));
+
+    int *a = array_make(int, 0, 0);
+    array_append(a, 1);
+    CHECK(len(a) == 1 && array_len(a) == len(a));
+    CHECK(cap(a) >= 1 && cap(a) == array_cap(a));
+    array_unmake(a);
+
+    int *q = queue_make(int, 4);
+    queue_push(q, 9);
+    CHECK(len(q) == 1 && queue_len(q) == len(q));
+    CHECK(cap(q) == 4 && queue_cap(q) == cap(q));
+    queue_unmake(q);
+
+    map(int, int) *m = map_make(int, int);
+    map_add(m, 5, 50);
+    CHECK(len(m) == 1 && map_len(m) == len(m));
+    CHECK(cap(m) == map_cap(m));
+    map_unmake(m);
+}
+
 /* W7: objpool 计数一致性 */
 static void wb_objpool_counts(void)
 {
@@ -229,6 +260,7 @@ int main(void)
     wb_queue_wrap();
     wb_array_growth();
     wb_map_internals();
+    wb_collection_header();
     wb_objpool_counts();
 #if !defined(_MSC_VER) || defined(__clang__)
     wb_mq_pop_unbraced();

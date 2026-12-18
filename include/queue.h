@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #include <stddef.h>
+#include "collection.h"
 
 /**
  * @brief 循环队列
@@ -69,15 +70,17 @@ extern "C" {
  * @brief 队列长度
  * @param q 队列
  * @return 长度
+ * @note  等价通用宏 len(q)
  */
-#define queue_len(q) ((const Queue*)q - 1)->length
+#define queue_len(q) len(q)
 
 /**
  * @brief 队列容量
  * @param q 队列
  * @return 容量
+ * @note  等价通用宏 cap(q)
  */
-#define queue_cap(q) ((const Queue*)q - 1)->capacity
+#define queue_cap(q) cap(q)
 
 /**
  * @brief 清空队列
@@ -87,9 +90,9 @@ extern "C" {
 
 typedef struct Queue
 {
-	size_t length;
-	size_t capacity;
-	size_t start;
+	size_t start;    /* 队首下标（Queue 自有字段） */
+	size_t length;   /* 公共头字段（见 collection.h）：须排在 header 末尾，length 在 capacity 前，紧邻数据 */
+	size_t capacity; /* 公共头字段：header 最后 16 字节 = {length, capacity}，供通用宏 len()/cap() 定位 */
 } Queue;
 
 void* _queue_make(size_t elementSize, size_t queueCap);

@@ -5,6 +5,7 @@
 extern "C" {
 #endif
 #include <stddef.h>
+#include "collection.h"
 
 /**
  * @brief 动态数组
@@ -63,15 +64,17 @@ extern "C" {
  * @brief 数组长度
  * @param a 数组
  * @return 长度
+ * @note  等价通用宏 len(a)
  */
-#define array_len(a) ((const Array*)a - 1)->length
+#define array_len(a) len(a)
 
 /**
  * @brief 数组容量
  * @param a 数组
  * @return 容量
+ * @note  等价通用宏 cap(a)
  */
-#define array_cap(a) ((const Array*)a - 1)->capacity
+#define array_cap(a) cap(a)
 
 /**
  * @brief 清空数组
@@ -80,8 +83,8 @@ extern "C" {
 #define array_clear(a) ((Array*)a - 1)->length = 0
 typedef struct Array
 {
-	size_t length;
-	size_t capacity;
+	size_t length;   /* 公共头字段（见 collection.h）：header 最后 16 字节 = {length, capacity}，紧邻数据 */
+	size_t capacity; /* 公共头字段，供通用宏 len()/cap() 定位 */
 } Array;
 void* _array_make(size_t elementSize, size_t arraySize, size_t arrayCap);
 void _array_unmake(void* array);

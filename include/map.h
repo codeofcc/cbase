@@ -18,11 +18,10 @@ extern "C" {
 
 #include <stdint.h>
 #include <stddef.h>
+#include "collection.h"
 
 typedef struct Map
 {
-	size_t length;
-	size_t capacity;
 	size_t _entrySize;
 	size_t _keyOffset;
 	size_t _keySize;
@@ -31,6 +30,8 @@ typedef struct Map
 	size_t _freeIndex;
 	size_t _removeList;
 	size_t _isStrKey;
+	size_t length;   /* 公共头字段（见 collection.h）：须排在 header 末尾，length 在 capacity 前，紧邻数据 */
+	size_t capacity; /* 公共头字段：header 最后 16 字节 = {length, capacity}，供通用宏 len()/cap() 定位 */
 } Map;
 
 /**
@@ -60,17 +61,18 @@ typedef struct Map
  * @brief 字典长度
  * @param map 字典指针
  * @return 字典长度
+ * @note  等价通用宏 len(map)
  */
-#define map_len(map) ((const Map *)map - 1)->length
+#define map_len(map) len(map)
 
 /**
  * @brief 字典容量
  * @param map 字典指针
  * @return 字典容量（最大元素数）
- * @note 有效 entry 槽位下标是 0..map_cap-1；下标 == map_cap 的末槽是宏用工作槽（暂存待查/待插键），_hashCode 恒 0，不是数据槽。
- *       遍历写法：for (size_t i = 0; i < map_cap(m); i++) if (map_is_entry(m[i])) { ... }
+ * @note  等价通用宏 cap(map)；有效 entry 槽位下标是 0..cap(map)-1；下标 == cap(map) 的末槽是宏用工作槽（暂存待查/待插键），_hashCode 恒 0，不是数据槽。
+ *       遍历写法：for (size_t i = 0; i < cap(m); i++) if (map_is_entry(m[i])) { ... }
  */
-#define map_cap(map) ((const Map *)map - 1)->capacity
+#define map_cap(map) cap(map)
 
 /**
  * @brief 工作槽：数组末槽 entries[capacity]；宏把待查/待插键写进它的 key，_map_add/_map_try_get 把结果槽位下标+1 写进它的 _next
