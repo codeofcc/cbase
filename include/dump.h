@@ -22,7 +22,8 @@
  *   MAPS
  *   /proc/self/maps 原文（Linux；每行 start-end perms offset dev inode pathname）
  *   ==== end ====
- * 定位代码行：二进制带调试信息（编译加 -g）后，用 addr2line 换算地址：
+ * 定位代码行：前提是保存与崩溃版本完全一致的带调试信息二进制（编译加 -g、发布不要 strip；
+ *   可执行文件/动态库版本不一致时地址会错位，无法定位到正确行），再用 addr2line 换算地址：
  *   1) 在 MAPS 找地址所在行，取该模块第一行（文件偏移 0）的起始地址作为模块基址 base；
  *   2) PIE / 动态库：模块内地址 = 0x<addr> - base；非 PIE（ET_EXEC）直接用绝对地址；
  *   3) addr2line -e <模块文件> -f -C -i <模块内地址>    （= 函数名 + 文件:行号）
