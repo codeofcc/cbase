@@ -67,22 +67,6 @@ extern "C" {
 #define queue_peek(q) (q)[((Queue*)q - 1)->start]
 
 /**
- * @brief 队列长度
- * @param q 队列
- * @return 长度
- * @note  等价通用宏 len(q)
- */
-#define queue_len(q) len(q)
-
-/**
- * @brief 队列容量
- * @param q 队列
- * @return 容量
- * @note  等价通用宏 cap(q)
- */
-#define queue_cap(q) cap(q)
-
-/**
  * @brief 清空队列
  * @param q 队列
  */

@@ -38,7 +38,7 @@ typedef struct Map
  * @brief 字典类型
  * @param key_type 键类型
  * @param value_type 值类型
- * @note 用法是定义变量：map(int, int) * map1; 必须是指针,可以通过下标访问entries，结合map_cap、map_is_entry和for可以遍历map。
+ * @note 用法是定义变量：map(int, int) * map1; 必须是指针,可以通过下标访问entries，结合 cap、map_is_entry 和 for 可以遍历 map。
  * @note 结构体键必须全字节确定（memset 零初始化后逐字段赋值，插入/查询两侧统一）：全字节哈希+memcmp 会把 padding 字节差异当成不同键，复合字面量在 MSVC 下 padding 是栈残留（详见 README 注意事项）。
  */
 #define map(key_type, value_type) struct { size_t _hashCode;size_t _next;key_type key; value_type value; }
@@ -57,27 +57,14 @@ typedef struct Map
  */
 #define map_unmake(map) _map_unmake(map)
 
-/**
- * @brief 字典长度
- * @param map 字典指针
- * @return 字典长度
- * @note  等价通用宏 len(map)
- */
-#define map_len(map) len(map)
-
-/**
- * @brief 字典容量
- * @param map 字典指针
- * @return 字典容量（最大元素数）
- * @note  等价通用宏 cap(map)；有效 entry 槽位下标是 0..cap(map)-1；下标 == cap(map) 的末槽是宏用工作槽（暂存待查/待插键），_hashCode 恒 0，不是数据槽。
- *       遍历写法：for (size_t i = 0; i < cap(m); i++) if (map_is_entry(m[i])) { ... }
- */
-#define map_cap(map) cap(map)
+/* 有效 entry 槽位下标是 0..cap(map)-1；下标 == cap(map) 的末槽是宏用工作槽（暂存待查/待插键），
+ * _hashCode 恒 0，不是数据槽。
+ * 遍历写法：for (size_t i = 0; i < cap(m); i++) if (map_is_entry(m[i])) { ... } */
 
 /**
  * @brief 工作槽：数组末槽 entries[capacity]；宏把待查/待插键写进它的 key，_map_add/_map_try_get 把结果槽位下标+1 写进它的 _next
  */
-#define _map_work(map) (map[map_cap(map)])
+#define _map_work(map) (map[cap(map)])
 
 /**
  * @brief 添加元素

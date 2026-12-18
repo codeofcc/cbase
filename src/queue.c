@@ -74,13 +74,13 @@ static void test0()
     int *q = queue_make(int, 10);
 
     for (int i = 0; i < 10; i++) queue_push(q, i);
-    if (queue_len(q) != 10) { printf("test0 error 1\n"); return; }
+    if (len(q) != 10) { printf("test0 error 1\n"); return; }
 
     for (int i = 0; i < 10; i++)
     {
         if (queue_pop(q) != i) { printf("test0 error 2\n"); return; }
     }
-    if (queue_len(q) != 0) { printf("test0 error 3\n"); return; }
+    if (len(q) != 0) { printf("test0 error 3\n"); return; }
 
     queue_unmake(q);
     printf("test0 passed!\n");
@@ -95,13 +95,13 @@ static void test1()
     {
         if (queue_pop(q) != i) { printf("test1 error 1\n"); return; }
     }
-    if (queue_len(q) != 500) { printf("test1 error 2\n"); return; }
+    if (len(q) != 500) { printf("test1 error 2\n"); return; }
 
     for (int i = 0; i < 500; i++)
     {
         if (queue_pop(q) != 500 + i) { printf("test1 error 3\n"); return; }
     }
-    if (queue_len(q) != 0) { printf("test1 error 4\n"); return; }
+    if (len(q) != 0) { printf("test1 error 4\n"); return; }
 
     queue_unmake(q);
     printf("test1 passed!\n");
@@ -112,18 +112,18 @@ static void test2()
     int *q = queue_make(int, 0);
 
     for (int i = 0; i < 1000; i++) queue_push(q, i);
-    if (queue_len(q) != 1000) { printf("test2 error 1\n"); return; }
+    if (len(q) != 1000) { printf("test2 error 1\n"); return; }
 
     if (queue_peek(q) != 0) { printf("test2 error 2\n"); return; }
-    if (queue_len(q) != 1000) { printf("test2 error 3\n"); return; }
+    if (len(q) != 1000) { printf("test2 error 3\n"); return; }
 
     if (queue_pop(q) != 0) { printf("test2 error 4\n"); return; }
-    if (queue_len(q) != 999) { printf("test2 error 5\n"); return; }
+    if (len(q) != 999) { printf("test2 error 5\n"); return; }
 
     if (queue_peek(q) != 1) { printf("test2 error 6\n"); return; }
 
     queue_clear(q);
-    if (queue_len(q) != 0) { printf("test2 error 7\n"); return; }
+    if (len(q) != 0) { printf("test2 error 7\n"); return; }
 
     queue_unmake(q);
     printf("test2 passed!\n");
@@ -135,17 +135,17 @@ static void test3()
     testFrom t;
     queue_from(t.a);
 
-    if (queue_cap(t.a) != 20) { printf("test3 error 1\n"); return; }
-    if (queue_len(t.a) != 0) { printf("test3 error 2\n"); return; }
+    if (cap(t.a) != 20) { printf("test3 error 1\n"); return; }
+    if (len(t.a) != 0) { printf("test3 error 2\n"); return; }
 
     for (int i = 0; i < 20; i++) queue_push(t.a, i);
-    if (queue_len(t.a) != 20) { printf("test3 error 3\n"); return; }
+    if (len(t.a) != 20) { printf("test3 error 3\n"); return; }
 
     for (int i = 0; i < 20; i++)
     {
         if (queue_pop(t.a) != i) { printf("test3 error 4\n"); return; }
     }
-    if (queue_len(t.a) != 0) { printf("test3 error 5\n"); return; }
+    if (len(t.a) != 0) { printf("test3 error 5\n"); return; }
 
     printf("test3 passed!\n");
 }

@@ -546,7 +546,7 @@ static void test0()
 		}
 	}
 
-	if (map_len(map1) != 1001)
+	if (len(map1) != 1001)
 	{
 		printf("map_test error 6 wrong length!\n");
 		return;
@@ -564,7 +564,7 @@ static void test0()
 		return;
 	}
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 0; i < cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -644,7 +644,7 @@ static void test2()
 
 	map(int, int)* map1 = map_make(int, int);
 	map_add(map1, 12312, 2);
-	if (map_len(map1) != 1)
+	if (len(map1) != 1)
 	{
 		printf("test2 error 1 wrong value!\n");
 		return;
@@ -655,7 +655,7 @@ static void test2()
 		return;
 	}
 	map_add(map1, 12312, 3);
-	if (map_len(map1) != 1)
+	if (len(map1) != 1)
 	{
 		printf("test2 error 3 wrong value!\n");
 		return;
@@ -668,7 +668,7 @@ static void test2()
 	for (int i = 0; i < 1000; i++)
 	{
 		map_add(map1, i, i);
-		if (map_len(map1) != i + 2)
+		if (len(map1) != i + 2)
 		{
 			printf("test2 error 5 wrong value!\n");
 			return;
@@ -689,7 +689,7 @@ static void test2()
 	A c = { 0 };
 
 	map_add(map2, a, 3.14);
-	if (map_len(map2) != 1)
+	if (len(map2) != 1)
 	{
 		printf("test2 error 7 wrong value!\n");
 		return;
@@ -722,7 +722,7 @@ static void test2()
 		A a = { 0 };
 		A_SET(a, i, i, i);
 		map_add(map2, a, i);
-		if (map_len(map2) != i + 2)
+		if (len(map2) != i + 2)
 		{
 			printf("test2 error 12 wrong value!\n");
 			return;
@@ -739,7 +739,7 @@ static void test2()
 
 	map_add(map3, "2233d3d手动", a);
 
-	if (map_len(map3) != 1)
+	if (len(map3) != 1)
 	{
 		printf("test2 error 14 wrong value!\n");
 		return;
@@ -764,7 +764,7 @@ static void test2()
 		char key[16];
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
-		if (map_len(map3) != i + 2)
+		if (len(map3) != i + 2)
 		{
 			printf("test2 error 17 wrong value!\n");
 			return;
@@ -792,7 +792,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map1) != 0)
+	if (len(map1) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -817,7 +817,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map1) != 0)
+	if (len(map1) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -837,7 +837,7 @@ static void test3()
 			return;
 		}
 	}
-	if (map_len(map1) != 0)
+	if (len(map1) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -862,7 +862,7 @@ static void test3()
 		}
 	}
 
-	if (map_len(map1) != 0)
+	if (len(map1) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -883,7 +883,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map2) != 0)
+	if (len(map2) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -902,7 +902,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map2) != 0)
+	if (len(map2) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		;
@@ -925,7 +925,7 @@ static void test3()
 			return;
 		}
 	}
-	if (map_len(map2) != 0)
+	if (len(map2) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -954,7 +954,7 @@ static void test3()
 		}
 	}
 
-	if (map_len(map2) != 0)
+	if (len(map2) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -971,7 +971,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map3) != 0)
+	if (len(map3) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -990,7 +990,7 @@ static void test3()
 		return;
 	}
 
-	if (map_len(map3) != 0)
+	if (len(map3) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1014,7 +1014,7 @@ static void test3()
 			return;
 		}
 	}
-	if (map_len(map3) != 0)
+	if (len(map3) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1047,7 +1047,7 @@ static void test3()
 		}
 	}
 
-	if (map_len(map3) != 0)
+	if (len(map3) != 0)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1281,7 +1281,7 @@ static void test5()
 
 	map_clear(map1);
 
-	if (map_len(map1))
+	if (len(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1296,7 +1296,7 @@ static void test5()
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map1))
+		if (len(map1))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1308,7 +1308,7 @@ static void test5()
 		map_add(map1, i, i);
 	}
 	map_clear(map1);
-	if (map_len(map1))
+	if (len(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1318,7 +1318,7 @@ static void test5()
 	{
 		map_clear(map1);
 	}
-	if (map_len(map1))
+	if (len(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1336,7 +1336,7 @@ static void test5()
 
 	map_clear(map2);
 
-	if (map_len(map2))
+	if (len(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1353,7 +1353,7 @@ static void test5()
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map2))
+		if (len(map2))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1368,7 +1368,7 @@ static void test5()
 	}
 
 	map_clear(map2);
-	if (map_len(map2))
+	if (len(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1378,7 +1378,7 @@ static void test5()
 	{
 		map_clear(map2);
 	}
-	if (map_len(map2))
+	if (len(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1390,7 +1390,7 @@ static void test5()
 
 	map_clear(map3);
 
-	if (map_len(map3))
+	if (len(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1409,7 +1409,7 @@ static void test5()
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map3))
+		if (len(map3))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1426,7 +1426,7 @@ static void test5()
 	}
 
 	map_clear(map3);
-	if (map_len(map3))
+	if (len(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1436,7 +1436,7 @@ static void test5()
 	{
 		map_clear(map3);
 	}
-	if (map_len(map3))
+	if (len(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1450,13 +1450,13 @@ static void test5()
 static void test6()
 {
 	map(int, int)* map1 = map_make(int, int);
-	if (map_len(map1))
+	if (len(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 
-	if (map_len(map1) > map_cap(map1))
+	if (len(map1) > cap(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1466,12 +1466,12 @@ static void test6()
 	{
 		map_add(map1, i, i);
 
-		if (map_len(map1) != i + 1)
+		if (len(map1) != i + 1)
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map1) > map_cap(map1))
+		if (len(map1) > cap(map1))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1483,12 +1483,12 @@ static void test6()
 		map_add(map1, i, i);
 	}
 
-	if (map_len(map1) != 1000)
+	if (len(map1) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map1) > map_cap(map1))
+	if (len(map1) > cap(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1498,12 +1498,12 @@ static void test6()
 	{
 		map_add(map1, i, i);
 	}
-	if (map_len(map1) != 2000)
+	if (len(map1) != 2000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map1) > map_cap(map1))
+	if (len(map1) > cap(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1514,14 +1514,14 @@ static void test6()
 		map_remove(map1, i);
 	}
 
-	if (map_len(map1) != 1000)
+	if (len(map1) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 	map_clear(map1);
 
-	if (map_len(map1))
+	if (len(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1531,12 +1531,12 @@ static void test6()
 	{
 		map_add(map1, i, i);
 	}
-	if (map_len(map1) != 10000)
+	if (len(map1) != 10000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map1) > map_cap(map1))
+	if (len(map1) > cap(map1))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1552,13 +1552,13 @@ static void test6()
 	A c = { 0 };
 	A d = { 0 };
 
-	if (map_len(map2))
+	if (len(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 
-	if (map_len(map2) > map_cap(map2))
+	if (len(map2) > cap(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1570,12 +1570,12 @@ static void test6()
 		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 
-		if (map_len(map2) != i + 1)
+		if (len(map2) != i + 1)
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map2) > map_cap(map2))
+		if (len(map2) > cap(map2))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1589,12 +1589,12 @@ static void test6()
 		map_add(map2, a, i);
 	}
 
-	if (map_len(map2) != 1000)
+	if (len(map2) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map2) > map_cap(map2))
+	if (len(map2) > cap(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1606,12 +1606,12 @@ static void test6()
 		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
-	if (map_len(map2) != 2000)
+	if (len(map2) != 2000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map2) > map_cap(map2))
+	if (len(map2) > cap(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1624,14 +1624,14 @@ static void test6()
 		map_remove(map2, a);
 	}
 
-	if (map_len(map2) != 1000)
+	if (len(map2) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 	map_clear(map2);
 
-	if (map_len(map2))
+	if (len(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1643,12 +1643,12 @@ static void test6()
 		A_SET(a, i, i, i);
 		map_add(map2, a, i);
 	}
-	if (map_len(map2) != 10000)
+	if (len(map2) != 10000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map2) > map_cap(map2))
+	if (len(map2) > cap(map2))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1658,13 +1658,13 @@ static void test6()
 
 	map(const char*, A)* map3 = map_make(const char*, A);
 
-	if (map_len(map3))
+	if (len(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 
-	if (map_len(map3) > map_cap(map3))
+	if (len(map3) > cap(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1679,12 +1679,12 @@ static void test6()
 
 		map_add(map3, key, a);
 
-		if (map_len(map3) != i + 1)
+		if (len(map3) != i + 1)
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
 		}
-		if (map_len(map3) > map_cap(map3))
+		if (len(map3) > cap(map3))
 		{
 			printf("test error %d!\n", __LINE__);
 			return;
@@ -1700,12 +1700,12 @@ static void test6()
 		map_add(map3, key, a);
 	}
 
-	if (map_len(map3) != 1000)
+	if (len(map3) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map3) > map_cap(map3))
+	if (len(map3) > cap(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1719,12 +1719,12 @@ static void test6()
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
 	}
-	if (map_len(map3) != 2000)
+	if (len(map3) != 2000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map3) > map_cap(map3))
+	if (len(map3) > cap(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1739,14 +1739,14 @@ static void test6()
 		map_remove(map3, key);
 	}
 
-	if (map_len(map3) != 1000)
+	if (len(map3) != 1000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
 	map_clear(map3);
 
-	if (map_len(map3))
+	if (len(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1760,12 +1760,12 @@ static void test6()
 		sprintf(key, "key%d", i);
 		map_add(map3, key, a);
 	}
-	if (map_len(map3) != 10000)
+	if (len(map3) != 10000)
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
 	}
-	if (map_len(map3) > map_cap(map3))
+	if (len(map3) > cap(map3))
 	{
 		printf("test error %d!\n", __LINE__);
 		return;
@@ -1781,7 +1781,7 @@ static void test7()
 
 	map(int, int)* map1 = map_make(int, int);
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 0; i < cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1795,7 +1795,7 @@ static void test7()
 		map_add(map1, i, i);
 	}
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 0; i < cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1813,7 +1813,7 @@ static void test7()
 		map_remove(map1, i);
 	}
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 0; i < cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1831,7 +1831,7 @@ static void test7()
 	}
 
 	map_clear(map1);
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 0; i < cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1851,7 +1851,7 @@ static void test7()
 	A c = { 0 };
 	A d = { 0 };
 
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 0; i < cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1868,7 +1868,7 @@ static void test7()
 		map_add(map2, a, i);
 	}
 
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 0; i < cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1889,7 +1889,7 @@ static void test7()
 		map_remove(map2, a);
 	}
 
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 0; i < cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1907,7 +1907,7 @@ static void test7()
 	}
 
 	map_clear(map2);
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 0; i < cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1924,7 +1924,7 @@ static void test7()
 
 
 
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 0; i < cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1942,7 +1942,7 @@ static void test7()
 		map_add(map3, key, a);
 	}
 
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 0; i < cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1970,7 +1970,7 @@ static void test7()
 		map_remove(map3, key);
 	}
 
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 0; i < cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1990,7 +1990,7 @@ static void test7()
 	}
 
 	map_clear(map3);
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 0; i < cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{

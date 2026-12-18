@@ -25,11 +25,11 @@ static void smoke_map(void)
     CHECK(m != NULL);
     CHECK(map_add(m, 1, 100) != 0);
     CHECK(map_add(m, 2, 200) != 0);
-    CHECK(map_len(m) == 2);
+    CHECK(len(m) == 2);
     CHECK(map_get(m, 1) == 100);
     CHECK(map_get(m, 2) == 200);
     CHECK(map_remove(m, 1) != 0);
-    CHECK(map_len(m) == 1);
+    CHECK(len(m) == 1);
     map_unmake(m);
 }
 
@@ -39,11 +39,11 @@ static void smoke_queue(void)
     CHECK(q != NULL);
     for (int i = 0; i < 8; i++)
         queue_push(q, i);
-    CHECK(queue_len(q) == 8);
+    CHECK(len(q) == 8);
     CHECK(queue_peek(q) == 0);
     for (int i = 0; i < 8; i++)
         CHECK(queue_pop(q) == i);
-    CHECK(queue_len(q) == 0);
+    CHECK(len(q) == 0);
     queue_unmake(q);
 }
 
@@ -69,10 +69,10 @@ static void smoke_array(void)
     CHECK(a != NULL);
     for (int i = 0; i < 10; i++)
         array_append(a, i);
-    CHECK(array_len(a) == 10);
+    CHECK(len(a) == 10);
     CHECK(a[3] == 3 && a[9] == 9);
     array_remove_at(a, 2);
-    CHECK(array_len(a) == 9 && a[2] == 3);
+    CHECK(len(a) == 9 && a[2] == 3);
     array_unmake(a);
 }
 

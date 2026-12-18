@@ -71,12 +71,12 @@ static void test0()
 {
 	int *a = array_make(int, 0, 0);
 
-	if (array_len(a) != 0)
+	if (len(a) != 0)
 	{
 		printf("test0 error 1\n");
 		return;
 	}
-	if (array_cap(a) == 0)
+	if (cap(a) == 0)
 	{
 		printf("test0 error 2\n");
 		return;
@@ -117,7 +117,7 @@ static void test0()
 		printf("test0 error 7\n");
 		return;
 	}
-	if (array_len(a) != 3)
+	if (len(a) != 3)
 	{
 		printf("test0 error 8\n");
 		return;
@@ -131,7 +131,7 @@ static void test1()
 {
 	int *a = array_make(int, 15, 0);
 
-	if (array_len(a) != 15)
+	if (len(a) != 15)
 	{
 		printf("test1 error 1\n");
 		return;
@@ -139,12 +139,12 @@ static void test1()
 	array_unmake(a);
 
 	a = array_make(int, 10, 1500);
-	if (array_len(a) != 10)
+	if (len(a) != 10)
 	{
 		printf("test1 error 2\n");
 		return;
 	}
-	if (array_cap(a) < 1500)
+	if (cap(a) < 1500)
 	{
 		printf("test1 error 3\n");
 		return;
@@ -171,7 +171,7 @@ static void test2()
 
 	for (int i = 0; i < 10000; i++)
 		array_append(a, 54587);
-	if (array_len(a) != 10000 + 15 + 1)
+	if (len(a) != 10000 + 15 + 1)
 	{
 		printf("test2 error 2\n");
 		return;
@@ -180,7 +180,7 @@ static void test2()
 	int ab[] = {123, 848, 871, 123, 45, 7, 4};
 	for (int i = 0; i < 10000; i++)
 		array_extend(a, ab, 7);
-	if (array_len(a) != 10000 + 15 + 1 + 10000 * 7)
+	if (len(a) != 10000 + 15 + 1 + 10000 * 7)
 	{
 		printf("test2 error 3\n");
 		return;
@@ -198,7 +198,7 @@ static void test3()
 		array_append(a, i);
 	for (int i = 0; i < 5000; i++)
 		array_remove_at(a, i);
-	if (array_len(a) != 5000)
+	if (len(a) != 5000)
 	{
 		printf("test3 error 1\n");
 		return;
@@ -225,12 +225,12 @@ static void test4()
 	testFrom t;
 	array_from(t.a);
 
-	if (array_cap(t.a) != 10)
+	if (cap(t.a) != 10)
 	{
 		printf("test4 error 1\n");
 		return;
 	}
-	if (array_len(t.a) != 0)
+	if (len(t.a) != 0)
 	{
 		printf("test4 error 2\n");
 		return;
@@ -238,7 +238,7 @@ static void test4()
 
 	for (int i = 0; i < 10; i++)
 		array_append(t.a, i);
-	if (array_len(t.a) != 10)
+	if (len(t.a) != 10)
 	{
 		printf("test4 error 3\n");
 		return;
@@ -259,14 +259,14 @@ static void test5()
 
 	for (int i = 0; i < 10; i++)
 		a[i] = i;
-	if (array_len(a) != 10)
+	if (len(a) != 10)
 	{
 		printf("test5 error 1\n");
 		return;
 	}
 
 	array_clear(a);
-	if (array_len(a) != 0)
+	if (len(a) != 0)
 	{
 		printf("test5 error 2\n");
 		return;
@@ -316,7 +316,7 @@ static void test6()
 	{
 		a = array_make(int, level, level);
 		rangeCodeTime_begin(&t);
-		for (int j = 0; j < level; j++) array_remove_at(a, array_len(a) - 1);
+		for (int j = 0; j < level; j++) array_remove_at(a, len(a) - 1);
 		rangeCodeTime_end(&t, "remove_at end");
 		array_unmake(a);
 	}

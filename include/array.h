@@ -61,22 +61,6 @@ extern "C" {
 #define array_remove_at(a, i) _array_remove_at(a, sizeof(*(a)), i)
 
 /**
- * @brief 数组长度
- * @param a 数组
- * @return 长度
- * @note  等价通用宏 len(a)
- */
-#define array_len(a) len(a)
-
-/**
- * @brief 数组容量
- * @param a 数组
- * @return 容量
- * @note  等价通用宏 cap(a)
- */
-#define array_cap(a) cap(a)
-
-/**
  * @brief 清空数组
  * @param a 数组
  */

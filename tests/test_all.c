@@ -65,7 +65,7 @@ static void queue_wrap_grow_test(void)
     {
         if (queue_pop(q) != expect[i]) { printf("queue_wrap_grow_test error 1 (i=%d)\n", i); queue_unmake(q); return; }
     }
-    if (queue_len(q) != 0) { printf("queue_wrap_grow_test error 2\n"); queue_unmake(q); return; }
+    if (len(q) != 0) { printf("queue_wrap_grow_test error 2\n"); queue_unmake(q); return; }
     queue_unmake(q);
     printf("queue_wrap_grow_test passed!\n");
 }

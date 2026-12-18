@@ -103,7 +103,7 @@ static void wb_map_internals(void)
     Map *hi = (Map *)mi - 1;
     CHECK(hi->_isStrKey == 0);   /* int 键不是字符串键 */
     CHECK(hi->length == 0);
-    CHECK(map_is_entry(mi[map_cap(mi)]) == 0); /* 末槽 index==capacity 是宏用工作槽，不是数据槽 */
+    CHECK(map_is_entry(mi[cap(mi)]) == 0); /* 末槽 index==capacity 是宏用工作槽，不是数据槽 */
     map_add(mi, 1, 10);
     map_add(mi, 2, 20);
     CHECK(hi->length == 2 && hi->capacity > hi->length);
@@ -122,16 +122,16 @@ static void wb_map_internals(void)
      * 填满到 len==cap 时 i<cap 遍历恰覆盖全部 entry */
     {
         map(int, int) *mf = map_make(int, int);
-        size_t cap = map_cap(mf);
+        size_t cap = cap(mf);
         for (size_t k = 0; k < cap; k++)
             map_add(mf, (int)k, (int)k);
-        CHECK(map_len(mf) == cap && map_cap(mf) == cap);
+        CHECK(len(mf) == cap && cap(mf) == cap);
         CHECK(map_is_entry(mf[0]) != 0);   /* 首槽 0 是数据槽 */
         CHECK(map_is_entry(mf[cap]) == 0); /* 末槽是工作槽 */
         size_t cnt = 0;
-        for (size_t k = 0; k < map_cap(mf); k++)
+        for (size_t k = 0; k < cap(mf); k++)
             if (map_is_entry(mf[k])) cnt++;
-        CHECK(cnt == map_len(mf));
+        CHECK(cnt == len(mf));
         map_unmake(mf);
     }
 }
@@ -149,20 +149,20 @@ static void wb_collection_header(void)
 
     int *a = array_make(int, 0, 0);
     array_append(a, 1);
-    CHECK(len(a) == 1 && array_len(a) == len(a));
-    CHECK(cap(a) >= 1 && cap(a) == array_cap(a));
+    CHECK(len(a) == 1);
+    CHECK(cap(a) >= 1);
     array_unmake(a);
 
     int *q = queue_make(int, 4);
     queue_push(q, 9);
-    CHECK(len(q) == 1 && queue_len(q) == len(q));
-    CHECK(cap(q) == 4 && queue_cap(q) == cap(q));
+    CHECK(len(q) == 1);
+    CHECK(cap(q) == 4);
     queue_unmake(q);
 
     map(int, int) *m = map_make(int, int);
     map_add(m, 5, 50);
-    CHECK(len(m) == 1 && map_len(m) == len(m));
-    CHECK(cap(m) == map_cap(m));
+    CHECK(len(m) == 1);
+    CHECK(cap(m) >= 1);
     map_unmake(m);
 }
 
