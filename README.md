@@ -1,6 +1,6 @@
 # cbase — C 语言基础库
 
-跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、代码段计时。
+跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、崩溃转储、代码段计时。
 仅依赖 libc + pthread/Win32 API，C11，无第三方依赖。
 
 ## 模块
@@ -15,6 +15,7 @@
 | objpool | `objpool.h` | 定长对象池（阻塞/带超时 acquire） |
 | thread | `thread.h` | 跨平台线程/互斥/条件变量/信号量/读写锁封装（Win32 API / pthread） |
 | log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
+| dump | `dump.h` | 崩溃转储（Windows：DbgHelp minidump `.dmp`；Linux/macOS：信号处理器写文本转储 `.txt`，含信号/寄存器/回溯/内存映射；分析办法见下文「崩溃转储 dump」） |
 | codetime | `codetime.h` | 代码段计时（滑动平均） |
 | bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
 | spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
@@ -25,11 +26,11 @@
 
 | 平台 | 编译器 | 状态 |
 |---|---|---|
-| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（24 项测试 + ctest + mq 多线程压力全过） |
-| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（24 项测试全过） |
-| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
-| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
-| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（24 项测试 + mq 多线程压力全过） |
+| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（25 项测试 + ctest + mq 多线程压力全过） |
+| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（25 项测试全过） |
+| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
+| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
+| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
@@ -117,6 +118,96 @@ int msg = mq_pop(mq);                    // 队空阻塞
 mq_unmake(mq);
 ```
 
+## 崩溃转储（dump）
+
+原 C++ `AC::DumpHelper` 的 C 版，接口一一对应，分平台实现：
+
+| 平台 | 机制 | 输出 | 文件命名 |
+|---|---|---|---|
+| Windows | `SetUnhandledExceptionFilter` + DbgHelp `MiniDumpWriteDump(MiniDumpNormal)` | minidump（WinDbg / cdb / VS 可开） | `.dmp` |
+| Linux / macOS | `sigaction(SA_SIGINFO \| SA_RESETHAND)` 处理 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT`，写文本后恢复 `SIG_DFL` 重发信号（保留“被信号杀死”语义） | 文本崩溃转储 | `.txt` |
+| 其他平台 | 空实现 | — | — |
+
+默认关闭；`dump_set_enabled(1)` 才安装处理器（非线程安全，会覆盖本进程已有的同信号处理器）。无第三方依赖（POSIX 只用 libc，Windows 链接系统 `dbghelp`）。快照接口 `dump_snapshot(path)` 立即写指定路径（POSIX 用 `getcontext` 取寄存器，不依赖崩溃）。
+
+```c
+#include "dump.h"
+
+dump_set_directory("logs/dump");    /* 空串恢复默认 "."；自动递归建目录、自动补分隔符 */
+dump_set_max_file_count(200);       /* 默认 500，<=0 不限制；只轮转本模块命名格式的 .dmp/.txt */
+dump_set_enabled(1);                /* 0 关闭并恢复 SIG_DFL */
+dump_snapshot("logs/dump/manual.txt");  /* 手动快照：不受目录/轮转/命名规则约束 */
+```
+
+崩溃自动文件名为 14 位本地时间戳 `YYYYMMDDHHMMSS` + 平台后缀（如 `20261218171936.txt`）。轮转只扫目标目录直接子文件，按文件名时间戳从最老删起，写完后目录内不超过 `count` 个。
+
+### 文本转储（.txt）格式
+
+```
+==== cbase crash dump (text v1) ====
+# Symbolize: build with -g, then addr2line -e <module> -f -C -i <module_offset>
+# module_offset = address - module base (MAPS line of that module with offset 0; PIE/.so)
+# non-PIE executable: use the absolute address directly. See README section dump.
+KIND CRASH                  ← CRASH=崩溃自动转储，SNAPSHOT=dump_snapshot
+TIME 2026-12-18 17:19:36
+PID 1228621 TID 1228621     ← TID 仅 Linux
+SIGNAL 11 (SIGSEGV) CODE 1 ADDR 0x0   ← 仅 CRASH：信号号、si_code、故障地址 si_addr
+REGISTERS
+RIP 0x579bc7f5246a          ← x86_64：RIP/RSP/RBP/EFL/RAX...R15；aarch64：X0..X30/SP/PC/PSTATE
+RSP 0x7ffd1a0989d0
+...
+BACKTRACE
+FRAME 0 0x579bc7f53eca      ← 信号处理器内 backtrace() 采到的绝对地址
+FRAME 1 0x579bc7f5538a
+...
+MAPS
+579bc7f51000-579bc7f52000 r--p 00000000 00:24 143634 /tmp/dump_demo/demo   ← offset 00000000 行 = 模块基址
+579bc7f52000-579bc7f56000 r-xp 00001000 00:24 143634 /tmp/dump_demo/demo
+...
+==== end ====
+```
+
+### 如何分析生成的 txt（定位代码行）
+
+前提：崩溃程序的二进制保留了调试信息（编译加 `-g`，发布文件不要 strip；分析时使用**与崩溃版本完全一致的二进制**）。没有调试信息的二进制只能得到地址，第三方/系统 `.so` 需用其带符号的对应版本（或安装 debuginfo）。
+
+1. **看信号**：`SIGNAL 11 (SIGSEGV) CODE 1 ADDR 0x0` → 空指针解引用；`CODE 2`（SEGV_ACCERR）→ 访问权限；`SIGABRT` → abort/断言。
+2. **取崩溃点的寄存器地址**：`REGISTERS` 里的 `RIP`（x86_64）或 `PC`（aarch64）是内核捕获的崩溃指令地址，最可靠。
+3. **换算模块内偏移**（PIE 可执行文件与 `.so` 需要，现代 Linux gcc 默认 PIE）：
+   - 在 `MAPS` 找到包含该地址的那一行，看它属于哪个模块文件；
+   - 取该模块在 `MAPS` 中**第一条文件偏移为 `00000000`** 的映射行（通常是 `r--p`），其起始地址即模块基址 `base`；
+   - `offset = address - base`。非 PIE（`ET_EXEC`）可执行文件地址固定，直接用绝对地址。
+4. **addr2line 换算**：
+
+   ```bash
+   # 以 demo 为例：RIP=0x579bc7f5246a，demo 的行是 579bc7f51000-579bc7f52000 r--p 00000000 ... /tmp/dump_demo/demo
+   # base = 0x579bc7f51000，offset = 0x579bc7f5246a - 0x579bc7f51000 = 0x146a
+   addr2line -e demo -f -C -i 0x146a
+   # level3
+   # /tmp/dump_demo/demo.c:3
+   # level2
+   # /tmp/dump_demo/demo.c:4
+   # level1
+   # /tmp/dump_demo/demo.c:5
+   # main
+   # /tmp/dump_demo/demo.c:6
+   ```
+
+   `-f` 输出函数名，`-C` 还原 C++ 名字，`-i` 展开内联帧（一行崩溃点可能对应多级内联调用）。
+   等价写法：`gdb -batch -ex "info line *0x146a" -ex "list *0x146a" demo`。
+5. **读调用栈**：`BACKTRACE` 的地址同样按“各自所属模块的 base”换算（不要拿主程序的 base 去算 libc 地址）。`FRAME 0..2` 通常是转储处理器自身与 libc 信号恢复路径；崩溃线程的调用栈从与 `RIP` 相同的那一帧开始往下（上例 `FRAME 3 = 0x579bc7f5246a` 即崩溃点，`FRAME 4/5` 在 libc，`FRAME 6` 回到主程序）。
+6. **编译选项建议**：`-g -O2 -fno-omit-frame-pointer -fno-optimize-sibling-calls`。`-O2` 的尾调用/内联可能让 `BACKTRACE` 少帧（本次实测 7 帧完整；尾调用场景会少），行号定位以 `RIP`/`PC` + `addr2line -i` 为准。macOS 无 `/proc/self/maps` 且寄存器未解码，`MAPS` 段只有说明文字，需用 lldb/atos 按绝对地址定位（macOS 仅源码级支持，未实测）。
+7. **Windows minidump（.dmp）**：
+   - WinDbg / cdb（需 PDB 在符号路径，或与 exe 同目录）：
+
+     ```bat
+     cdb -z 20261218171936.dmp -y <符号目录> -c ".ecxr; k; .frame /r 0; l+; q"
+     ```
+
+     `.ecxr` 切到异常上下文，`k` 看崩溃栈，`l+` 看源码行（exe/PDB 匹配时）；WinDbg 图形版 `File → Open Crash Dump` 后 `!analyze -v`。
+   - Visual Studio：直接打开 `.dmp`，配好 exe/PDB 路径后点「使用仅限本机调试进行调试」。
+   - 编译时保留 `.pdb`（MSVC `/Zi` + 不删除；MinGW/zig 用 `-g` 保留 DWARF），exe 与 PDB/DWARF 版本必须与崩溃时一致。
+
 ## 注意事项
 
 - `mq_pop` 在 GCC/Clang 下是 statement expression，可整体求值（`int v = mq_pop(q);`、`s += mq_pop(q);` 均可）；**消费循环必须带花括号**：MSVC 分支的 mq_pop 是两条语句形态，写在无花括号的 `for`/`while` 循环体里时 unlock 会逃出循环体，导致持锁跨轮死锁（tests/mq44.c 为回归哨兵）。`mq_push` 值无意义。`mq_try_push(q, e)` / `mq_try_pop(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
@@ -133,3 +224,4 @@ mq_unmake(mq);
 - `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。
 - `sort` 的三个接口均为语句块宏（同 `array_append` 调用点展开思路），仅可作完整语句（`sort_asc(a, n);`），不可用于表达式；`a`、`n` 实参在宏内多次求值，不得带副作用。`sort_cmp` 的比较函数为强类型 `int (*)(const T *, const T *)`（T = 元素类型），返回 qsort 同款语义；排序不稳定，比较须严格弱序。
 - `datetime` 只做 UTC 墙钟（时区/闰秒/单调计时/解析不做）；ns 是表示精度非保证精度（Windows 墙钟实际亚毫秒）。民用历换算为纯算术（Hinnant 算法），`datetime_date` 字段越界按算术外推不校验；`datetime_format` 为模板制（字母 y/m/d/H/M/S/f 连续重复次数 = 输出位数，不足补零、超宽自然展开，其余字符原样），返回 snprintf 语义。
+- `dump` 默认关闭；启用后占用 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT` 处理器，关闭恢复 `SIG_DFL`（原 C++ 的 Windows 行为对应 `SetUnhandledExceptionFilter(NULL)`）。POSIX 崩溃转储在信号上下文里尽力而为（无堆分配，但 `backtrace`/目录枚举/时区换算非严格 async-signal-safe）；多线程同时崩溃时 `SA_RESETHAND` 保证只写一份转储，其余线程直接按默认动作终止。`dump_set_directory` 目录长度上限 1000 字节（含分隔符），超长打印错误并保持原值。文本转储要定位到行号需保留带 `-g` 的对应二进制，方法见「崩溃转储 dump」章节。
