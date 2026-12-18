@@ -542,7 +542,7 @@ static void test0()
 		return;
 	}
 
-	for (int i = 4; i < map_cap(map1); i++)
+	for (int i = 4; i <= map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1757,7 +1757,7 @@ static void test7()
 
 	map(int, int)* map1 = map_make(int, int);
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 1; i <= map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1789,7 +1789,7 @@ static void test7()
 		map_remove(map1, i);
 	}
 
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 1; i <= map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1807,7 +1807,7 @@ static void test7()
 	}
 
 	map_clear(map1);
-	for (int i = 0; i < map_cap(map1); i++)
+	for (int i = 1; i <= map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1827,7 +1827,7 @@ static void test7()
 	A c = { 0 };
 	A d = { 0 };
 
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 1; i <= map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1865,7 +1865,7 @@ static void test7()
 		map_remove(map2, a);
 	}
 
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 1; i <= map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1883,7 +1883,7 @@ static void test7()
 	}
 
 	map_clear(map2);
-	for (int i = 0; i < map_cap(map2); i++)
+	for (int i = 1; i <= map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1900,7 +1900,7 @@ static void test7()
 
 
 
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 1; i <= map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1946,7 +1946,7 @@ static void test7()
 		map_remove(map3, key);
 	}
 
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 1; i <= map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1966,7 +1966,7 @@ static void test7()
 	}
 
 	map_clear(map3);
-	for (int i = 0; i < map_cap(map3); i++)
+	for (int i = 1; i <= map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{

@@ -115,6 +115,22 @@ static void wb_map_internals(void)
     map_add(ms, "alpha", 1);
     CHECK(map_get(ms, "alpha") == 1);
     map_unmake(ms);
+
+    /* W6b: 满容量边界——有效槽是 1..cap（index 0 是哨兵/工作槽），
+     * 填满到 len==cap 时最后一槽 index==cap 是 entry，i<cap 遍历会漏 */
+    {
+        map(int, int) *mf = map_make(int, int);
+        size_t cap = map_cap(mf);
+        for (size_t k = 0; k < cap; k++)
+            map_add(mf, (int)k, (int)k);
+        CHECK(map_len(mf) == cap && map_cap(mf) == cap);
+        CHECK(map_is_entry(mf[cap]) != 0);
+        size_t cnt = 0;
+        for (size_t k = 1; k <= map_cap(mf); k++)
+            if (map_is_entry(mf[k])) cnt++;
+        CHECK(cnt == map_len(mf));
+        map_unmake(mf);
+    }
 }
 
 /* W7: objpool 计数一致性 */
