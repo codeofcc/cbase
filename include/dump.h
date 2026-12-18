@@ -3,7 +3,7 @@
  * @file : dump.h
  * @brief : 崩溃转储（原 C++ AC::DumpHelper 的 C 版，区分平台）。
  *          Windows：SetUnhandledExceptionFilter + DbgHelp MiniDumpWriteDump 生成 minidump（.dmp，WinDbg/cdb 可开）。
- *          Linux/macOS：sigaction 信号处理器写**文本崩溃转储**（.txt：信号/寄存器/回溯地址/内存映射）。
+ *          Linux/macOS：sigaction 信号处理器写**文本崩溃转储**（.dmp.txt：信号/寄存器/回溯地址/内存映射）。
  * @author : codeofcc
  * @email :
  * @version : 1.0.0
@@ -11,7 +11,7 @@
  * @note 修改记录:
  * - 初始化版本 2026.12.18（自 C++ dumpHelper.{h,cpp} 转写，接口一一对应）
  *
- * 文本转储（POSIX，.txt）格式与分析（完整说明见 README「崩溃转储 dump」章节）：
+ * 文本转储（POSIX，.dmp.txt）格式与分析（完整说明见 README「崩溃转储 dump」章节）：
  *   ==== cbase crash dump (text v1) ====
  *   KIND CRASH|SNAPSHOT / TIME / PID / TID
  *   SIGNAL <num> (<name>) CODE <si_code> ADDR <si_addr>     （仅 CRASH）
@@ -66,7 +66,7 @@ void dump_set_directory(const char* directory);
  * @brief 设置转储目录内保留的最大转储文件数（原 DumpHelper::SetDumpMaxFileCount）
  * @param count 最大保留数，默认 500；<=0 表示不限制（不删旧文件）
  * @note 只在崩溃自动转储写文件前轮转：只统计目录内「本模块命名格式」的转储文件
- *       （14 位时间戳 YYYYMMDDHHMMSS + Windows ".dmp" / POSIX ".txt"），
+ *       （14 位时间戳 YYYYMMDDHHMMSS + Windows ".dmp" / POSIX ".dmp.txt"），
  *       按文件名时间戳从最老开始删除，直到现有数量 < count 再写新文件（写完后不超过 count 个）。
  *       dump_snapshot 不受目录/轮转/命名规则约束。非线程安全。
  */

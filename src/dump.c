@@ -41,10 +41,10 @@
 #define _DUMP_SEP '/'
 #define _DUMP_MKDIR(path) mkdir((path), 0755)
 #define _DUMP_EXISTS(path) (access((path), F_OK) == 0)
-#define _DUMP_SUFFIX ".txt"
+#define _DUMP_SUFFIX ".dmp.txt"
 #else
 #define _DUMP_SEP '/'
-#define _DUMP_SUFFIX ".txt"
+#define _DUMP_SUFFIX ".dmp.txt"
 #endif
 
 #define _DUMP_PATH_MAX 1024

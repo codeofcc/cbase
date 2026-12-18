@@ -15,7 +15,7 @@
 | objpool | `objpool.h` | 定长对象池（阻塞/带超时 acquire） |
 | thread | `thread.h` | 跨平台线程/互斥/条件变量/信号量/读写锁封装（Win32 API / pthread） |
 | log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
-| dump | `dump.h` | 崩溃转储（Windows：DbgHelp minidump `.dmp`；Linux/macOS：信号处理器写文本转储 `.txt`，含信号/寄存器/回溯/内存映射；分析办法见下文「崩溃转储 dump」） |
+| dump | `dump.h` | 崩溃转储（Windows：DbgHelp minidump `.dmp`；Linux/macOS：信号处理器写文本转储 `.dmp.txt`，含信号/寄存器/回溯/内存映射；分析办法见下文「崩溃转储 dump」） |
 | codetime | `codetime.h` | 代码段计时（滑动平均） |
 | bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
 | spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
@@ -125,7 +125,7 @@ mq_unmake(mq);
 | 平台 | 机制 | 输出 | 文件命名 |
 |---|---|---|---|
 | Windows | `SetUnhandledExceptionFilter` + DbgHelp `MiniDumpWriteDump(MiniDumpNormal)` | minidump（WinDbg / cdb / VS 可开） | `.dmp` |
-| Linux / macOS | `sigaction(SA_SIGINFO \| SA_RESETHAND)` 处理 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT`，写文本后恢复 `SIG_DFL` 重发信号（保留“被信号杀死”语义） | 文本崩溃转储 | `.txt` |
+| Linux / macOS | `sigaction(SA_SIGINFO \| SA_RESETHAND)` 处理 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT`，写文本后恢复 `SIG_DFL` 重发信号（保留“被信号杀死”语义） | 文本崩溃转储 | `.dmp.txt` |
 | 其他平台 | 空实现 | — | — |
 
 默认关闭；`dump_set_enabled(1)` 才安装处理器（非线程安全，会覆盖本进程已有的同信号处理器）。无第三方依赖（POSIX 只用 libc，Windows 链接系统 `dbghelp`）。快照接口 `dump_snapshot(path)` 立即写指定路径（POSIX 用 `getcontext` 取寄存器，不依赖崩溃）。
@@ -134,14 +134,14 @@ mq_unmake(mq);
 #include "dump.h"
 
 dump_set_directory("logs/dump");    /* 空串恢复默认 "."；自动递归建目录、自动补分隔符 */
-dump_set_max_file_count(200);       /* 默认 500，<=0 不限制；只轮转本模块命名格式的 .dmp/.txt */
+dump_set_max_file_count(200);       /* 默认 500，<=0 不限制；只轮转本模块命名格式的 .dmp/.dmp.txt */
 dump_set_enabled(1);                /* 0 关闭并恢复 SIG_DFL */
-dump_snapshot("logs/dump/manual.txt");  /* 手动快照：不受目录/轮转/命名规则约束 */
+dump_snapshot("logs/dump/manual.dmp.txt");  /* 手动快照：不受目录/轮转/命名规则约束 */
 ```
 
-崩溃自动文件名为 14 位本地时间戳 `YYYYMMDDHHMMSS` + 平台后缀（如 `20261218171936.txt`）。轮转只扫目标目录直接子文件，按文件名时间戳从最老删起，写完后目录内不超过 `count` 个。
+崩溃自动文件名为 14 位本地时间戳 `YYYYMMDDHHMMSS` + 平台后缀（如 `20261218171936.dmp.txt`）。轮转只扫目标目录直接子文件，按文件名时间戳从最老删起，写完后目录内不超过 `count` 个。
 
-### 文本转储（.txt）格式
+### 文本转储（.dmp.txt）格式
 
 ```
 ==== cbase crash dump (text v1) ====
@@ -167,7 +167,7 @@ MAPS
 ==== end ====
 ```
 
-### 如何分析生成的 txt（定位代码行）
+### 如何分析生成的 .dmp.txt（定位代码行）
 
 前提：崩溃程序的二进制保留了调试信息（编译加 `-g`，发布文件不要 strip；分析时使用**与崩溃版本完全一致的二进制**）。没有调试信息的二进制只能得到地址，第三方/系统 `.so` 需用其带符号的对应版本（或安装 debuginfo）。
 

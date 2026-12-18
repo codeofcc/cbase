@@ -23,7 +23,7 @@
 #if defined(_WIN32) || defined(_WIN64)
 #define TEST_SUFFIX ".dmp"
 #else
-#define TEST_SUFFIX ".txt"
+#define TEST_SUFFIX ".dmp.txt"
 #endif
 
 #define TEST_DIR "dump_test_tmp"
@@ -403,7 +403,7 @@ static void test_crash_auto_dump(void)
 	char name[256] = { 0 };
 	if (find_first_file(TEST_DIR, name, sizeof(name)) == 0)
 	{
-		CHECK(strlen(name) == 18, "dump file name length 14+4");
+		CHECK(strlen(name) == 14 + strlen(TEST_SUFFIX), "dump file name length 14+suffix");
 		int digits = 1;
 		for (int i = 0; i < 14; i++)
 		{
