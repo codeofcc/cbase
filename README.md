@@ -129,7 +129,7 @@ mq_unmake(mq);
   map_add(m, k, v);   /* 之后所有 map_get/map_remove 也用同法构造的 k */
   ```
   （tests 内置 2299 MSVC 实测证据：两个复合字面量 padding 分别为 `06 09 00`/`f2 13 d1`，`memcmp` 非零。）字符串键（`const char*`）不受影响（按 `strlen` 哈希）。
-- 集合统一头（`collection.h`）：`array`、`queue`、`map` 的 header 末尾固定为 `length`、`capacity` 两个 `size_t`（`length` 在前、紧邻数据），因此三者的句柄通用 `len(x)`/`cap(x)` 均可用；`array_len`/`queue_len`/`map_len`、`array_cap`/`queue_cap`/`map_cap` 是等价别名。适用范围仅 `array`/`queue`/`map`：`mq` 用 `mq_len`/`mq_cap`，`spsc` 用 `spsc_len`/`spsc_cap`，`objpool` 不是集合类。改 header 结构时不得在 `length`/`capacity` 之后追加字段（数据指针前 16 字节必须是 `{length, capacity}`；宏名短 `len`/`cap`，字段名用全称）。
+- 集合统一头（`collection.h`）：`array`、`queue`、`map` 的 header 末尾固定为 `length`、`capacity` 两个 `size_t`（`length` 在前、紧邻数据），因此三者的句柄通用 `len(x)`/`cap(x)` 均可用；`array_len`/`queue_len`/`map_len`、`array_cap`/`queue_cap`/`map_cap` 是等价别名。适用范围仅 `array`/`queue`/`map`：`mq` 用 `mq_len`/`mq_cap`，`spsc` 用 `spsc_len`/`spsc_cap`，`objpool` 不是集合类。改 header 结构时不得在 `length`/`capacity` 之后追加字段（数据指针前 16 字节必须是 `{length, capacity}`；宏名短 `len`/`cap`，字段名用全称）。`len(x)`/`cap(x)` 只读（memcpy 实现），不能当左值赋值。
 - `array`/`queue` 长度增长时地址可能变化，不可跨增容持有指针；需要传参请包在结构体里。
 - `sort` 的三个接口均为语句块宏（同 `array_append` 调用点展开思路），仅可作完整语句（`sort_asc(a, n);`），不可用于表达式；`a`、`n` 实参在宏内多次求值，不得带副作用。`sort_cmp` 的比较函数为强类型 `int (*)(const T *, const T *)`（T = 元素类型），返回 qsort 同款语义；排序不稳定，比较须严格弱序。
 - `datetime` 只做 UTC 墙钟（时区/闰秒/单调计时/解析不做）；ns 是表示精度非保证精度（Windows 墙钟实际亚毫秒）。民用历换算为纯算术（Hinnant 算法），`datetime_date` 字段越界按算术外推不校验；`datetime_format` 为模板制（字母 y/m/d/H/M/S/f 连续重复次数 = 输出位数，不足补零、超宽自然展开，其余字符原样），返回 snprintf 语义。
