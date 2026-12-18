@@ -1,7 +1,7 @@
 /**
  * @brief 白盒测试（tests/whitebox.c）
  * @note  断言各容器头结构（Array/Queue/Map/Mq 全公开）的内部不变量：
- *        环绕游标、静态头 outside 标记、增长语义、哨兵槽、池计数，
+ *        环绕游标、静态头 outside 标记、增长语义、map 工作槽、池计数，
  *        以及宏形态哨兵（statement expression 版 mq_pop 无花括号循环）。
  *        复测：cmake --build build-rel && ctest -R whitebox --output-on-failure
  */
@@ -95,17 +95,18 @@ static void wb_array_growth(void)
     array_unmake(a);
 }
 
-/* W6: Map 内部标记与哨兵槽 */
+/* W6: Map 内部标记与工作槽 */
 static void wb_map_internals(void)
 {
     map(int, int) *mi = map_make(int, int);
     Map *hi = (Map *)mi - 1;
     CHECK(hi->_isStrKey == 0);   /* int 键不是字符串键 */
     CHECK(hi->length == 0);
-    CHECK(map_is_entry(mi[0]) == 0); /* 0 号槽是哨兵，不是有效 entry */
+    CHECK(map_is_entry(mi[map_cap(mi)]) == 0); /* 末槽 index==capacity 是宏用工作槽，不是数据槽 */
     map_add(mi, 1, 10);
     map_add(mi, 2, 20);
     CHECK(hi->length == 2 && hi->capacity > hi->length);
+    CHECK(map_is_entry(mi[0]) != 0 && map_is_entry(mi[1]) != 0); /* 数据槽从 index 0 起顺序分配 */
     map_remove(mi, 1);
     CHECK(hi->length == 1);
     map_unmake(mi);
@@ -116,17 +117,18 @@ static void wb_map_internals(void)
     CHECK(map_get(ms, "alpha") == 1);
     map_unmake(ms);
 
-    /* W6b: 满容量边界——有效槽是 1..cap（index 0 是哨兵/工作槽），
-     * 填满到 len==cap 时最后一槽 index==cap 是 entry，i<cap 遍历会漏 */
+    /* W6b: 满容量边界——有效槽是 0..cap-1（index==cap 是工作槽），
+     * 填满到 len==cap 时 i<cap 遍历恰覆盖全部 entry */
     {
         map(int, int) *mf = map_make(int, int);
         size_t cap = map_cap(mf);
         for (size_t k = 0; k < cap; k++)
             map_add(mf, (int)k, (int)k);
         CHECK(map_len(mf) == cap && map_cap(mf) == cap);
-        CHECK(map_is_entry(mf[cap]) != 0);
+        CHECK(map_is_entry(mf[0]) != 0);   /* 首槽 0 是数据槽 */
+        CHECK(map_is_entry(mf[cap]) == 0); /* 末槽是工作槽 */
         size_t cnt = 0;
-        for (size_t k = 1; k <= map_cap(mf); k++)
+        for (size_t k = 0; k < map_cap(mf); k++)
             if (map_is_entry(mf[k])) cnt++;
         CHECK(cnt == map_len(mf));
         map_unmake(mf);

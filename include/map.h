@@ -66,18 +66,25 @@ typedef struct Map
 /**
  * @brief 字典容量
  * @param map 字典指针
- * @return 字典容量
+ * @return 字典容量（最大元素数）
+ * @note 有效 entry 槽位下标是 0..map_cap-1；下标 == map_cap 的末槽是宏用工作槽（暂存待查/待插键），_hashCode 恒 0，不是数据槽。
+ *       遍历写法：for (size_t i = 0; i < map_cap(m); i++) if (map_is_entry(m[i])) { ... }
  */
 #define map_cap(map) ((const Map *)map - 1)->capacity
+
+/**
+ * @brief 工作槽：数组末槽 entries[capacity]；宏把待查/待插键写进它的 key，_map_add/_map_try_get 把结果槽位下标+1 写进它的 _next
+ */
+#define _map_work(map) (map[map_cap(map)])
 
 /**
  * @brief 添加元素
  * @param map 字典指针
  * @param k 键
  * @param v 值
- * @return 非0成功，0失败，通常不会失败，只有申请内存失败才返回失败。
+ * @return 非0成功（返回值=槽位下标+1），0失败，通常不会失败，只有申请内存失败才返回失败。
  */
-#define map_add(map,k,v) (map->key=k,_map_add((void**)(&(map))),map[map->_next].value=v,map->_next)
+#define map_add(map,k,v) (_map_work(map).key=k,_map_add((void**)(&(map))),map[_map_work(map)._next-1].value=v,_map_work(map)._next)
 
 /**
  * @brief 获取元素
@@ -85,7 +92,7 @@ typedef struct Map
  * @param k 键
  * @return 值，查找失败则返回内存为0的值
  */
-#define map_get(map,k) (map->key=k,map[_map_get(map)].value)
+#define map_get(map,k) (_map_work(map).key=k,map[_map_get(map)].value)
 
 /**
  * @brief 尝试获取元素
@@ -94,7 +101,7 @@ typedef struct Map
  * @param v [out]值变量的指针
  * @return 非0成功，0失败（失败时 *v 被写为全零值）
  */
-#define map_try_get(map,k,v) (map->key=k,*(v)=map[_map_try_get(map)].value,map->_next)
+#define map_try_get(map,k,v) (_map_work(map).key=k,*(v)=map[_map_try_get(map)].value,_map_work(map)._next)
 
 /**
  * @brief 移除元素
@@ -102,7 +109,7 @@ typedef struct Map
  * @param k 键
  * @return 非0成功，0失败
  */
-#define map_remove(map,k) (map->key=k,_map_remove(map))
+#define map_remove(map,k) (_map_work(map).key=k,_map_remove(map))
 
 /**
  * @brief 清空字典

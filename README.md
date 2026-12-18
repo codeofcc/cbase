@@ -93,8 +93,8 @@ if (!map_try_get(m, "xx", &v)) { /* 未命中 */ }
 map_remove(m, "hello");
 map_unmake(m);
 
-// 遍历：下标 1..cap，map_is_entry 判定是否有效槽位
-for (int i = 1; i <= map_cap(m); i++)
+// 遍历：下标 0..cap-1，map_is_entry 判定是否有效槽位
+for (int i = 0; i < map_cap(m); i++)
     if (map_is_entry(m[i])) { /* m[i].key / m[i].value */ }
 
 // 动态数组
@@ -120,7 +120,7 @@ mq_unmake(mq);
 - `mq_pop` 在 GCC/Clang 下是 statement expression，可整体求值（`int v = mq_pop(q);`、`s += mq_pop(q);` 均可）；**消费循环必须带花括号**：MSVC 分支的 mq_pop 是两条语句形态，写在无花括号的 `for`/`while` 循环体里时 unlock 会逃出循环体，导致持锁跨轮死锁（tests/mq44.c 为回归哨兵）。`mq_push` 值无意义。`mq_try_push(q, e)` / `mq_try_pop(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
 - `objpool` 的 buffer 由调用方提供且不随 `objpool_destroy` 释放；池满时 `objpool_release` 丢弃该次归还并打印告警（不会越界写），但同对象未满时重复释放无法检出，仍属调用方错误。
 - log 的时间戳时区后缀取本机时区（ISO 8601 偏移，如 `+08:00`）。
-- map 遍历下标从 **1** 开始到 `map_cap()`（0 号槽位保留）。
+- map 遍历下标从 **0** 开始到 `map_cap()-1`（下标 `map_cap()` 的末槽是宏用工作槽，不是数据槽）。
 - **map 结构体键必须全字节确定**：键按全字节哈希（murmur）+ `memcmp` 判等，结构体 padding 参与其中。**不要把复合字面量直接赋给键变量**（`A a = {0}; a = (A){...};` 在 MSVC 下 padding 是栈残留，同值两变量字节不同即视为不同键，且静默查不到）；正确写法是 `memset` 零初始化后逐字段赋值，插入与查询两侧统一：
   ```c
   A k; memset(&k, 0, sizeof k); k.a = 1; k.b = 123; k.c = 'a';

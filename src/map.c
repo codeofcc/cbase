@@ -206,6 +206,18 @@ static void entry_set_key(Map* _this, void* entry, void* key)
 	memcpy(((char*)entry) + _this->_keyOffset, key, _this->_keySize);
 }
 
+/* 未找到哨兵：有效槽从 0 起编号，0 不能再代表“无”，改用 SIZE_MAX */
+#define MAP_NONE ((size_t)-1)
+
+/* 工作槽：entries[capacity]（数组末槽）——宏 map_add/get/try_get/remove 把待查/待插键
+ * 暂存于此；_map_add/_map_try_get 把结果槽号+1 写回其 _next 字段带回。
+ * 有效 entry 槽 = 0..capacity-1，遍历 for (i = 0; i < map_cap(m); i++) 配合 map_is_entry。
+ * 桶数组与槽内 _next 链的指针均存“槽号+1”（0=空/链尾）。 */
+static Entry* map_work_entry(Map* _this, void* entries)
+{
+	return entries_get_at(_this, entries, _this->capacity);
+}
+
 static size_t find_entry(Map* _this, void* entries, void* pKey, size_t* pHashCode, size_t* pBucket, size_t* pLast)
 {
 	size_t hashCode;
@@ -222,14 +234,15 @@ static size_t find_entry(Map* _this, void* entries, void* pKey, size_t* pHashCod
 	{
 		hashCode = 1;
 	}
-	size_t bucket = hashCode % _this->capacity + 1;
+	size_t bucket = hashCode % _this->capacity;
 	//_this->_statistics[bucket]++;
 	*pHashCode = hashCode;
 	*pBucket = bucket;
 	*pLast = 0;
 	size_t* buckets = map_get_buckets(_this);
-	for (size_t i = buckets[bucket]; i > 0; i = entries_get_at(_this, entries, i)->_next)
+	for (size_t link = buckets[bucket]; link; link = entries_get_at(_this, entries, link - 1)->_next)
 	{
+		size_t i = link - 1;
 		if (entries_get_at(_this, entries, i)->_hashCode == hashCode)
 			// Found the element
 		{
@@ -245,37 +258,40 @@ static size_t find_entry(Map* _this, void* entries, void* pKey, size_t* pHashCod
 				return i;
 			}
 		}
-		*pLast = i;
+		*pLast = link;
 	}
-	return 0;
+	return MAP_NONE;
 }
 
 static void* map_resize(Map* _this, size_t cap)
 {
 	cap = getPrime(cap);
-	Map* newMap = realloc(_this, sizeof(Map) + (_this->_entrySize + sizeof(size_t)) * (cap + 1));
+	size_t oldCap = _this->capacity;
+	size_t entrySize = _this->_entrySize;
+	Map* newMap = realloc(_this, sizeof(Map) + (entrySize + sizeof(size_t)) * (cap + 1));
 	if (newMap == NULL)
 	{
 		return _this;
 	}
 	_this = newMap;
 	Entry* entries = map_get_entries(_this);
-	memset(entries_get_at(_this, entries, _this->capacity + 1), 0, (cap - _this->length) * _this->_entrySize + sizeof(size_t) * (cap + 1));
-	size_t oldCap = _this->capacity;
+	/* 工作槽随容量改址：旧末槽(oldCap) → 新末槽(cap)，再把旧末槽清成空数据槽、桶清空 */
+	memcpy(entries_get_at(_this, entries, cap), entries_get_at(_this, entries, oldCap), entrySize);
+	memset(entries_get_at(_this, entries, oldCap), 0, (cap - oldCap) * entrySize);
+	memset((char*)entries + (cap + 1) * entrySize, 0, (cap + 1) * sizeof(size_t));
 	_this->capacity = cap;
 	if (_this->length)
 	{
 		// Recalculate hash collision codes
 		size_t* buckets = map_get_buckets(_this);
-		for (size_t i = 1; i <= oldCap; i++)
+		for (size_t i = 0; i < oldCap; i++)
 		{
 			Entry* entry = entries_get_at(_this, entries, i);
 			if (entry->_hashCode)
 			{
-				size_t bucket = entry->_hashCode % cap + 1;
-				Entry* newBucket = entries_get_at(_this, entries, bucket);
+				size_t bucket = entry->_hashCode % cap;
 				entry->_next = buckets[bucket];
-				buckets[bucket] = i;
+				buckets[bucket] = i + 1;
 			}
 		}
 	}
@@ -307,7 +323,7 @@ void _map_unmake(void* entries)
 	Map* _this = (Map*)entries - 1;
 	if (_this->_isStrKey)
 	{
-		for (size_t i = 1; i <= _this->capacity; i++)
+		for (size_t i = 0; i < _this->capacity; i++)
 		{
 			Entry* entry = entries_get_at(_this, entries, i);
 			char** pStr = entry_get_key(_this, entry);
@@ -328,23 +344,24 @@ size_t _map_add(void** pEntries)
 	size_t bucket;
 	size_t last;
 	size_t index;
-	void* pKey = entry_get_key(_this, entries);
+	Entry* work = map_work_entry(_this, entries);
+	void* pKey = entry_get_key(_this, work);
 	size_t findIndex = find_entry(_this, entries, pKey, &hashCode, &bucket, &last);
-	if (findIndex > 0)
+	if (findIndex != MAP_NONE)
 	{
 		Entry* entry = entries_get_at(_this, entries, findIndex);
-		entry_set_value(_this, entry, entry_get_value(_this, entries));
-		entries->_next = findIndex;
+		entry_set_value(_this, entry, entry_get_value(_this, work));
+		work->_next = findIndex + 1;
 		return findIndex;
 	}
 	if (_this->_freeIndex < _this->capacity) // Has available index
 	{
-		index = ++_this->_freeIndex;
+		index = _this->_freeIndex++;
 	}
 	else if (_this->_removeList > 0) // Has deleted available index
 	{
-		index = _this->_removeList;
-		_this->_removeList = entries_get_at(_this, entries, _this->_removeList)->_next;
+		index = _this->_removeList - 1;
+		_this->_removeList = entries_get_at(_this, entries, index)->_next;
 	}
 	else // No available index, expand capacity
 	{
@@ -353,9 +370,10 @@ size_t _map_add(void** pEntries)
 			return 0;
 		}
 		entries = *pEntries = (void*)(_this + 1);
-		bucket = hashCode % _this->capacity + 1;
-		index = ++_this->_freeIndex;
-		pKey = entry_get_key(_this, entries);
+		work = map_work_entry(_this, entries);
+		bucket = hashCode % _this->capacity;
+		index = _this->_freeIndex++;
+		pKey = entry_get_key(_this, work);
 	}
 
 	Entry* entry = entries_get_at(_this, entries, index);
@@ -379,9 +397,9 @@ size_t _map_add(void** pEntries)
 		entry_set_key(_this, entry, pKey);
 	}
 
-	buckets[bucket] = index;
+	buckets[bucket] = index + 1;
 	_this->length++;
-	entries->_next = index;
+	work->_next = index + 1;
 	return index;
 }
 
@@ -391,18 +409,20 @@ size_t _map_try_get(void* entries)
 	size_t hashCode;
 	size_t bucket;
 	size_t last;
-	size_t findIndex = find_entry(_this, entries, entry_get_key(_this, entries), &hashCode, &bucket, &last);
-	((Entry*)entries)->_next = findIndex;
-	return findIndex;
+	Entry* work = map_work_entry(_this, entries);
+	size_t findIndex = find_entry(_this, entries, entry_get_key(_this, work), &hashCode, &bucket, &last);
+	work->_next = (findIndex == MAP_NONE) ? 0 : findIndex + 1;
+	/* 未命中返回工作槽下标(capacity)，其 value 恒为零值区 */
+	return (findIndex == MAP_NONE) ? _this->capacity : findIndex;
 }
 
 size_t _map_get(void* entries)
 {
 	Map* _this = (Map*)entries - 1;
 	size_t findIndex = _map_try_get(entries);
-	if (!findIndex)
+	if (findIndex == _this->capacity)
 	{
-		memset(((char*)entries) + _this->_valueOffset, 0, _this->_valueSize);
+		memset(entry_get_value(_this, map_work_entry(_this, entries)), 0, _this->_valueSize);
 	}
 	return findIndex;
 }
@@ -413,8 +433,9 @@ int _map_remove(void* entries)
 	size_t hashCode;
 	size_t bucket;
 	size_t last;
-	size_t findIndex = find_entry(_this, entries, entry_get_key(_this, entries), &hashCode, &bucket, &last);
-	if (findIndex > 0)
+	Entry* work = map_work_entry(_this, entries);
+	size_t findIndex = find_entry(_this, entries, entry_get_key(_this, work), &hashCode, &bucket, &last);
+	if (findIndex != MAP_NONE)
 	{
 		Entry* entry = entries_get_at(_this, entries, findIndex);
 		if (last == 0)
@@ -424,11 +445,11 @@ int _map_remove(void* entries)
 		}
 		else
 		{
-			entries_get_at(_this, entries, last)->_next = entry->_next;
+			entries_get_at(_this, entries, last - 1)->_next = entry->_next;
 		}
 		entry->_hashCode = 0;
 		entry->_next = _this->_removeList;
-		_this->_removeList = findIndex;
+		_this->_removeList = findIndex + 1;
 		_this->length--;
 		if (_this->_isStrKey)
 		{
@@ -449,12 +470,12 @@ void _map_clear(void* entries)
 	Map* _this = (Map*)entries - 1;
 	if (_this->length > 0)
 	{
-		Entry* entries = map_get_entries(_this);
+		Entry* entries_ = map_get_entries(_this);
 		if (_this->_isStrKey)
 		{
-			for (int i = 1; i <= _this->capacity; i++)
+			for (size_t i = 0; i < _this->capacity; i++)
 			{
-				Entry* entry = entries_get_at(_this, entries, i);
+				Entry* entry = entries_get_at(_this, entries_, i);
 				char** pStr = entry_get_key(_this, entry);
 				if (*pStr)
 				{
@@ -463,7 +484,8 @@ void _map_clear(void* entries)
 				}
 			}
 		}
-		memset(entries_get_at(_this, entries, 1), 0, _this->capacity * _this->_entrySize + sizeof(size_t) * (_this->capacity + 1));
+		memset(entries_get_at(_this, entries_, 0), 0, _this->capacity * _this->_entrySize);
+		memset(map_get_buckets(_this), 0, (_this->capacity + 1) * sizeof(size_t));
 		_this->length = 0;
 		_this->_freeIndex = 0;
 		_this->_removeList = 0;
@@ -542,11 +564,13 @@ static void test0()
 		return;
 	}
 
-	for (int i = 4; i <= map_cap(map1); i++)
+	for (int i = 0; i < map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
-			if (map1[i].value != i - 2)
+			char key[16];
+			sprintf(key, "key%d", map1[i].value);
+			if (strcmp(map1[i].key, key) != 0)
 			{
 				printf("map_test error 9 wrong value!\n");
 				return;
@@ -1757,7 +1781,7 @@ static void test7()
 
 	map(int, int)* map1 = map_make(int, int);
 
-	for (int i = 1; i <= map_cap(map1); i++)
+	for (int i = 0; i < map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1771,12 +1795,12 @@ static void test7()
 		map_add(map1, i, i);
 	}
 
-	for (int i = 1; i <= map_cap(map1); i++)
+	for (int i = 0; i < map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
 
-			if (map1[i].key != i - 1 || map1[i].value != i - 1)
+			if (map1[i].key != i || map1[i].value != i)
 			{
 				printf("test error %d!\n", __LINE__);
 				return;
@@ -1789,7 +1813,7 @@ static void test7()
 		map_remove(map1, i);
 	}
 
-	for (int i = 1; i <= map_cap(map1); i++)
+	for (int i = 0; i < map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1807,7 +1831,7 @@ static void test7()
 	}
 
 	map_clear(map1);
-	for (int i = 1; i <= map_cap(map1); i++)
+	for (int i = 0; i < map_cap(map1); i++)
 	{
 		if (map_is_entry(map1[i]))
 		{
@@ -1827,7 +1851,7 @@ static void test7()
 	A c = { 0 };
 	A d = { 0 };
 
-	for (int i = 1; i <= map_cap(map2); i++)
+	for (int i = 0; i < map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1844,12 +1868,12 @@ static void test7()
 		map_add(map2, a, i);
 	}
 
-	for (int i = 1; i <= map_cap(map2); i++)
+	for (int i = 0; i < map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
 
-			if (map2[i].key.a != i - 1 || map2[i].value != i - 1)
+			if (map2[i].key.a != i || map2[i].value != i)
 			{
 				printf("test error %d!\n", __LINE__);
 				return;
@@ -1865,7 +1889,7 @@ static void test7()
 		map_remove(map2, a);
 	}
 
-	for (int i = 1; i <= map_cap(map2); i++)
+	for (int i = 0; i < map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1883,7 +1907,7 @@ static void test7()
 	}
 
 	map_clear(map2);
-	for (int i = 1; i <= map_cap(map2); i++)
+	for (int i = 0; i < map_cap(map2); i++)
 	{
 		if (map_is_entry(map2[i]))
 		{
@@ -1900,7 +1924,7 @@ static void test7()
 
 
 
-	for (int i = 1; i <= map_cap(map3); i++)
+	for (int i = 0; i < map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1918,18 +1942,18 @@ static void test7()
 		map_add(map3, key, a);
 	}
 
-	for (int i = 1; i <= map_cap(map3); i++)
+	for (int i = 0; i < map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
 			char key[16];
-			sprintf(key, "key%d", i - 1);
+			sprintf(key, "key%d", i);
 			if (strcmp(map3[i].key, key) != 0) {
 				printf("test error %d!\n", __LINE__);
 				return;
 
 			}
-			if (map3[i].value.a != i - 1)
+			if (map3[i].value.a != i)
 			{
 				printf("test error %d!\n", __LINE__);
 				return;
@@ -1946,7 +1970,7 @@ static void test7()
 		map_remove(map3, key);
 	}
 
-	for (int i = 1; i <= map_cap(map3); i++)
+	for (int i = 0; i < map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
@@ -1966,7 +1990,7 @@ static void test7()
 	}
 
 	map_clear(map3);
-	for (int i = 1; i <= map_cap(map3); i++)
+	for (int i = 0; i < map_cap(map3); i++)
 	{
 		if (map_is_entry(map3[i]))
 		{
