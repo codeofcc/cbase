@@ -11,15 +11,16 @@
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
- * @version : 1.4.0
+ * @version : 1.5.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
  * - 2026.12.21 增加 hs_set_spawn 连接任务调度钩子（默认串行不变）
  * - 2026.12.21 请求/body/pending 改为 cbase array 动态扩容（去掉 4096 上限）；支持 chunked 请求体；
  *   新增 hs_send_head_chunked + hs_send_end 流式响应（SSE）；去掉路由 64 / 中间件 16 固定条数上限
- * - 2026.12.21 增加 hs_add_static 静态文件映射（GET/HEAD、MIME、目录 index.html、路径穿越防护）
+ * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、目录 index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle（handler 是路由覆盖注册，避免 add/remove 歧义）
+ * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
  *
  * 协议与处理契约：
  * - 单请求语义：每连接只解析一个请求，处理完 handler 后 close（响应头一般带 Connection: close；
@@ -56,7 +57,7 @@
  *   （调用方字符串可释放）；路由按方法分 map：9 个常用方法用固定数组槽，其它方法名动态进扩展 map，
  *   NULL/"*" 单独进任意方法 map；同一方法 map 内重复注册同一 path 由 map 覆盖（后注册生效）。
  *   内存不足返回 -1。
- * - 静态文件：hs_add_static(hs, url_path, file_dir) 注册 GET/HEAD 的 URL 前缀 → 本地目录映射
+ * - 静态文件：hs_static(hs, url_path, file_dir) 注册 GET/HEAD 的 URL 前缀 → 本地目录映射
  *   （自动注册精确路径与末尾 '*' 前缀路由；相对路径 %XX 解码、拒绝 '..'/反斜杠/冒号/NUL、目录补 index.html）；
  *   详见函数注释。静态映射与路由一样须在 hs_run() 前注册，上下文由 hs_destroy() 释放。
  * - 响应：一次性 hs_respond / hs_respond_json；定长分段 hs_send_head + 0..N 次 hs_send；
@@ -213,7 +214,7 @@ int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
  *       GET 用 hs_send_head + hs_send 流式发送，HEAD 只发响应头（Content-Length 为文件大小）。
  *       url_path/file_dir 不得为 NULL（未设防）；字符串注册时由库拷贝保存，调用方可立即释放。
  */
-int hs_add_static(hs_server_t *hs, const char *url_path, const char *file_dir);
+int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir);
 
 /**
  * @brief 设置连接任务调度器：每个 accept 的连接交给独立任务执行（如 cogo 协程并发处理）

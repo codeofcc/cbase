@@ -5,15 +5,16 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.4.0
+ * @version : 1.5.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
  * - 2026.12.21 增加 hs_set_spawn 连接任务调度（每连接独立状态 + 活跃连接计数/退出等待）
  * - 2026.12.21 请求/body/pending 改 cbase array 动态扩容（去 4096 上限）；支持 chunked 请求体；
  *   新增 hs_send_head_chunked + hs_send_end 流式响应；去掉路由/中间件/活跃连接固定上限
- * - 2026.12.21 增加 hs_add_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
+ * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle
+ * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -95,7 +96,7 @@ typedef struct _hs_midware
 	void *user;
 } _hs_midware_t;
 
-/* 静态文件映射上下文（hs_add_static 分配，hs_destroy 统一释放） */
+/* 静态文件映射上下文（hs_static 分配，hs_destroy 统一释放） */
 typedef struct _hs_static_ctx
 {
 	char *prefix; /* URL 前缀（已去掉末尾 '/'，根为 "/"） */
@@ -1904,7 +1905,7 @@ static char *_hs_static_prefix_key(const char *prefix)
 	return key;
 }
 
-int hs_add_static(hs_server_t *hs, const char *url_path, const char *file_dir)
+int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
 {
 	_hs_static_ctx_t *ctx;
 	char *prefix_key;

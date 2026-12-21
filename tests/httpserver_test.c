@@ -4,14 +4,15 @@
  * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/动态缓冲/流式/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.4.0
+ * @version : 1.5.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
  * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/退出排空测试
  * - 2026.12.21 去掉 4096 上限与 64 连接上限：增加大请求/大 header/chunked 请求/SSE 流式响应/大 pending 测试
- * - 2026.12.21 增加 hs_add_static 静态文件测试（MIME/HEAD/index.html/路径穿越/前缀优先级）
+ * - 2026.12.21 增加 hs_static 静态文件测试（MIME/HEAD/index.html/路径穿越/前缀优先级）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle
+ * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -1727,8 +1728,8 @@ static void test_static_files(void)
 	if (hs != NULL)
 	{
 		port = hs_port(hs);
-		CHECK(hs_add_static(hs, "/assets/", root) == 0, "add static /assets/");
-		CHECK(hs_add_static(hs, "/", root) == 0, "add static /");
+		CHECK(hs_static(hs, "/assets/", root) == 0, "add static /assets/");
+		CHECK(hs_static(hs, "/", root) == 0, "add static /");
 		srv_start(&ctx, &th, hs);
 
 		n = http_get(port, "/assets/app.js", resp, sizeof(resp));
