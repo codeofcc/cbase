@@ -21,6 +21,7 @@
 #endif
 
 #include "httpserver.h"
+#include "array.h"
 #include "map.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -63,6 +64,7 @@ typedef socklen_t _hs_socklen_t;
 #define _HS_PARSE_CAP (_HS_HEAD_MAX + 1)
 #define _HS_PENDING_CAP (_HS_HEAD_MAX + 1)
 #define _HS_MAX_HANDLERS 64
+#define _HS_MAX_METHODS _HS_MAX_HANDLERS
 #define _HS_MAX_MIDWARES 16
 #define _HS_ACCEPT_TIMEOUT_MS 100
 #define _HS_RESP_NONE 0
@@ -78,8 +80,11 @@ typedef struct _hs_handler
 /* 一个方法一个 map：key=注册 path 原文（末尾 '*' 为前缀键），value=handler */
 typedef map(const char *, _hs_handler_t) _hs_route_map_t;
 
-/* 方法名（"*" 合并任意方法）→ 该方法的路由 map 指针 */
-typedef map(const char *, _hs_route_map_t *) _hs_methods_map_t;
+typedef struct _hs_method_routes
+{
+	char *method;             /* 方法名副本；"*" 合并任意方法 */
+	_hs_route_map_t *routes;  /* 该方法的 path→handler map */
+} _hs_method_routes_t;
 
 typedef struct _hs_midware
 {
@@ -103,10 +108,10 @@ struct hs_server
 {
 	intptr_t listen_fd;
 	int port;
-	_hs_methods_map_t *methods; /* key=方法名（或 "*"），value=该方法的 path→handler map */
+	_hs_method_routes_t methods[_HS_MAX_METHODS];
+	int method_count;
 	int route_count;
-	_hs_midware_t midwares[_HS_MAX_MIDWARES];
-	int midware_count;
+	_hs_midware_t *midwares; /* cbase array，上限 _HS_MAX_MIDWARES */
 	hs_conn_t conn;
 };
 
@@ -318,6 +323,17 @@ static intptr_t _hs_accept_one(intptr_t listen_fd)
 }
 
 /* ---- 通用小工具 ---- */
+static char *_hs_strdup(const char *s)
+{
+	size_t n = strlen(s) + 1;
+	char *p = (char *)malloc(n);
+	if (p)
+	{
+		memcpy(p, s, n);
+	}
+	return p;
+}
+
 static const char *_hs_status_text(int status)
 {
 	switch (status)
@@ -797,51 +813,54 @@ static int _hs_lookup_handler(_hs_route_map_t *routes, const char *path, _hs_han
 	return 0;
 }
 
+static _hs_route_map_t *_hs_method_routes(hs_server_t *hs, const char *method)
+{
+	int i;
+	for (i = 0; i < hs->method_count; i++)
+	{
+		if (strcmp(hs->methods[i].method, method) == 0)
+		{
+			return hs->methods[i].routes;
+		}
+	}
+	return NULL;
+}
+
 static int _hs_find_handler(hs_server_t *hs, const char *method, const char *path, _hs_handler_t *out)
 {
-	_hs_route_map_t *routes = NULL;
+	_hs_route_map_t *routes;
 
 	/* 先查请求方法自己的 map；未命中再查 "*" 任意方法 map */
-	if (map_try_get(hs->methods, method, &routes) && routes != NULL)
+	routes = _hs_method_routes(hs, method);
+	if (routes != NULL && _hs_lookup_handler(routes, path, out))
 	{
-		if (_hs_lookup_handler(routes, path, out))
-		{
-			return 1;
-		}
+		return 1;
 	}
 	if (strcmp(method, "*") != 0)
 	{
-		routes = NULL;
-		if (map_try_get(hs->methods, "*", &routes) && routes != NULL)
+		routes = _hs_method_routes(hs, "*");
+		if (routes != NULL && _hs_lookup_handler(routes, path, out))
 		{
-			if (_hs_lookup_handler(routes, path, out))
-			{
-				return 1;
-			}
+			return 1;
 		}
 	}
 	return 0;
 }
 
-static void _hs_free_methods_map(_hs_methods_map_t *methods)
+static void _hs_free_routes(hs_server_t *hs)
 {
-	size_t i;
-	if (methods == NULL)
+	int i;
+	for (i = 0; i < hs->method_count; i++)
 	{
-		return;
-	}
-	for (i = 0; i < cap(methods); i++)
-	{
-		if (map_is_entry(methods[i]))
+		if (hs->methods[i].routes != NULL)
 		{
-			_hs_route_map_t *routes = methods[i].value;
-			if (routes != NULL)
-			{
-				map_unmake(routes);
-			}
+			map_unmake(hs->methods[i].routes);
+			hs->methods[i].routes = NULL;
 		}
+		free(hs->methods[i].method);
+		hs->methods[i].method = NULL;
 	}
-	map_unmake(methods);
+	hs->method_count = 0;
 }
 
 static int _hs_parse_ipv4(const char *s, struct in_addr *out)
@@ -942,8 +961,8 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	}
 	hs->listen_fd = -1;
 	hs->port = port;
-	hs->methods = (_hs_methods_map_t *)map_make(const char *, _hs_route_map_t *);
-	if (!hs->methods)
+	hs->midwares = array_make(_hs_midware_t, 0, 0);
+	if (!hs->midwares)
 	{
 		goto fail;
 	}
@@ -995,7 +1014,11 @@ fail:
 	{
 		_HS_CLOSE(lfd);
 	}
-	_hs_free_methods_map(hs->methods);
+	_hs_free_routes(hs);
+	if (hs->midwares)
+	{
+		array_unmake(hs->midwares);
+	}
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -1010,7 +1033,11 @@ void hs_destroy(hs_server_t *hs)
 		_HS_CLOSE(hs->listen_fd);
 		hs->listen_fd = -1;
 	}
-	_hs_free_methods_map(hs->methods);
+	_hs_free_routes(hs);
+	if (hs->midwares)
+	{
+		array_unmake(hs->midwares);
+	}
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -1020,26 +1047,47 @@ void hs_destroy(hs_server_t *hs)
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
 {
 	const char *method_key = (method == NULL || strcmp(method, "*") == 0) ? "*" : method;
+	_hs_method_routes_t *table = NULL;
 	_hs_route_map_t *routes = NULL;
 	_hs_handler_t handler;
 	int is_new = 0;
+	int i;
 
 	if (hs->route_count >= _HS_MAX_HANDLERS)
 	{
 		return -1;
 	}
-	if (!map_try_get(hs->methods, method_key, &routes) || routes == NULL)
+	for (i = 0; i < hs->method_count; i++)
 	{
+		if (strcmp(hs->methods[i].method, method_key) == 0)
+		{
+			table = &hs->methods[i];
+			routes = table->routes;
+			break;
+		}
+	}
+	if (table == NULL)
+	{
+		char *method_copy;
+		if (hs->method_count >= _HS_MAX_METHODS)
+		{
+			return -1;
+		}
 		routes = (_hs_route_map_t *)map_make(const char *, _hs_handler_t);
 		if (!routes)
 		{
 			return -1;
 		}
-		if (map_add(hs->methods, method_key, routes) == 0)
+		method_copy = _hs_strdup(method_key);
+		if (!method_copy)
 		{
 			map_unmake(routes);
 			return -1;
 		}
+		table = &hs->methods[hs->method_count];
+		table->method = method_copy;
+		table->routes = routes;
+		hs->method_count++;
 		is_new = 1;
 	}
 	handler.fn = fn;
@@ -1048,31 +1096,30 @@ int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_han
 	{
 		if (is_new)
 		{
-			(void)map_remove(hs->methods, method_key);
+			free(table->method);
+			table->method = NULL;
+			table->routes = NULL;
+			hs->method_count--;
 			map_unmake(routes);
 		}
 		return -1;
 	}
-	/* 内层 map_add 可能 resize 改变 routes 指针，写回外层方法 map */
-	if (map_add(hs->methods, method_key, routes) == 0)
-	{
-		return -1;
-	}
+	/* map_add 可能 resize 改变内层 map 指针，写回方法表 */
+	table->routes = routes;
 	hs->route_count++;
 	return 0;
 }
 
 int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user)
 {
-	_hs_midware_t *m;
-	if (hs->midware_count >= _HS_MAX_MIDWARES)
+	_hs_midware_t m;
+	if (len(hs->midwares) >= _HS_MAX_MIDWARES)
 	{
 		return -1;
 	}
-	m = &hs->midwares[hs->midware_count];
-	m->fn = fn;
-	m->user = user;
-	hs->midware_count++;
+	m.fn = fn;
+	m.user = user;
+	array_append(hs->midwares, m);
 	return 0;
 }
 
@@ -1089,7 +1136,7 @@ static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
 {
 	hs_conn_t *c = &hs->conn;
 	hs_request_t req;
-	int i;
+	size_t i;
 
 	memset(c, 0, sizeof(*c));
 	c->fd = fd;
@@ -1100,7 +1147,7 @@ static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
 		_hs_close_conn_if_needed(c);
 		return;
 	}
-	for (i = 0; i < hs->midware_count; i++)
+	for (i = 0; i < len(hs->midwares); i++)
 	{
 		if (hs->midwares[i].fn(c, &req, hs->midwares[i].user) != 0)
 		{
