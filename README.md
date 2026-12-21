@@ -21,7 +21,7 @@
 | spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
 | sort | `sort.h` | 泛型排序（快排，header-only；`sort_asc`/`sort_desc` 按值、`sort_cmp` 比较函数强类型 `int (*)(const T*, const T*)`，仅完整语句） |
 | datetime | `datetime.h` | UTC 墙钟日期时间（接口参照 Go time 包；ns 表示精度，`int64 sec + int32 nsec` 无 2038 问题，民用历换算纯算术，格式模板制） |
-| httpserver | `httpserver.h` | 极简 HTTP/1.1 接入服务器（单请求/连接 `Connection: close`；单线程阻塞串行、零线程；路由/中间件/一次性或分段响应/连接接管；cogo netio hook 下自动协程异步） |
+| httpserver | `httpserver.h` | 极简 HTTP/1.1 接入服务器（单请求/连接 `Connection: close`；单线程阻塞串行、零线程，可选 `hs_set_spawn` 钩子做每连接任务并发；路由/中间件/一次性或分段响应/连接接管；cogo netio hook 下自动协程异步） |
 
 ## 平台
 
@@ -211,12 +211,13 @@ MAPS
 
 ## HTTP 接入服务器（httpserver）
 
-单线程、阻塞串行的极简 HTTP/1.1 接入层：零线程、零第三方依赖，只用 libc + 平台 socket（POSIX / winsock2）。不依赖 cogo；但先调用 `cogo_netio_install()` 再 `hs_create()`，并把 `hs_run()` 放到协程里运行时，阻塞等待被 cogo netio hook 挂起，同一份代码即协程异步。
+单线程、阻塞串行的极简 HTTP/1.1 接入层：零线程、零第三方依赖，只用 libc + 平台 socket（POSIX / winsock2）。默认单连接串行；也可用 `hs_set_spawn()` 注册连接任务调度器（如 cogo_go 适配器），让每个 accept 的连接在独立任务中执行、`hs_run()` 继续 accept，从而一个连接的阻塞等待不会挡住其他连接与 accept。不依赖 cogo；但先调用 `cogo_netio_install()` 再 `hs_create()`，并把 `hs_run()` 放到协程里运行时，阻塞等待被 cogo netio hook 挂起，同一份代码即协程异步。
 
 - 单请求语义：每连接只处理一个请求，响应固定 `Connection: close`；请求头（含结尾 `\r\n\r\n`）≤ 4096 字节、body ≤ 4096 字节；只识别 `Content-Length`，不支持 keep-alive / chunked / pipeline / `Expect: 100-continue`。
 - 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler → close。路由按方法分 map：9 个常用方法（GET/HEAD/POST/PUT/DELETE/CONNECT/OPTIONS/TRACE/PATCH）用固定数组槽，其它方法（如 WebDAV 的 `PROPFIND`/`MKCOL`、自定义方法等）按 method 名动态放入扩展 map，NULL/`"*"` 单独存入任意方法 map；查找先查请求方法自己的 map（常用数组或扩展 map），未命中再查任意方法 map；同一方法 map 内先精确查 path（哈希直查），未命中再扫末尾 `*` 的前缀键、多个前缀命中取最长前缀；同一 method+path 重复注册由 map 覆盖（后注册生效）。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
 - 响应：`hs_respond` / `hs_respond_json` 一次性响应，或 `hs_send_head` + 0..N 次 `hs_send` 分段响应（二选一）；`hs_takeover` 交出 socket 所有权（WebSocket 升级等），可带出库已预读的 pending 字节。
-- 上限与生命周期：每服务器最多 64 条路由、16 个中间件；注册的 method/path 由库拷贝；路由/中间件须在 `hs_run()` 前注册完；`hs_run` 用 `poll`（POSIX）/ `WSAPoll`（Windows）约 100ms 超时轮询 + 非阻塞 accept 检查 `*exitflag`；单线程串行、无读超时，慢客户端会阻塞后续连接。
+- 连接任务并发：`hs_set_spawn(hs, spawn, user)` 在 `hs_run()` 前设置任务调度器（`typedef int (*hs_spawn_fn)(hs_task_fn fn, void *arg, void *user)`）；`spawn` 返回 0 表示已调度且之后恰好调用一次 `fn(arg)`，返回非 0 或达到 64 个并发连接上限时库立即关闭该连接。每个连接拥有独立 `hs_conn_t`，连接流程与串行模式相同；任务可交错/并行执行，handler/中间件/`user` 共享数据须调用方自行同步。cbase 自身不创建线程，执行环境由宿主提供（如 cogo_go）；纯 CPU 长计算仍会占住宿主工作线程。
+- 上限与生命周期：每服务器最多 64 条路由、16 个中间件，spawn 模式同时处理连接上限 64；注册的 method/path 由库拷贝；路由/中间件须在 `hs_run()` 前注册完；`hs_run` 用 `poll`（POSIX）/ `WSAPoll`（Windows）约 100ms 超时轮询 + 非阻塞 accept 检查 `*exitflag`；默认串行模式无读超时、慢客户端会阻塞后续连接；spawn 模式下 `exitflag` 置位后停止 accept 并等待所有活跃连接任务结束再返回（请求处理期间不打断），无读超时，慢客户端占用一个连接任务直到完成/断开。
 - 不设防：除头文件注明可为 NULL 的参数外，句柄/指针传 NULL 会崩溃。`hs_create(bind_ip, port)` 按 IPv4 点分十进制绑定（NULL/`""`/`"0.0.0.0"` 为 INADDR_ANY，非法 IPv4 返回 NULL）；`port` 取 1..65535，传 `0` 由系统分配空闲端口并用 `hs_port(hs)` 查询实际端口（`<0` 或 `>65535` 返回 NULL）。
 
 ```c
@@ -258,4 +259,4 @@ int main(void)
 - `sort` 的三个接口均为语句块宏（同 `array_append` 调用点展开思路），仅可作完整语句（`sort_asc(a, n);`），不可用于表达式；`a`、`n` 实参在宏内多次求值，不得带副作用。`sort_cmp` 的比较函数为强类型 `int (*)(const T *, const T *)`（T = 元素类型），返回 qsort 同款语义；排序不稳定，比较须严格弱序。
 - `datetime` 只做 UTC 墙钟（时区/闰秒/单调计时/解析不做）；ns 是表示精度非保证精度（Windows 墙钟实际亚毫秒）。民用历换算为纯算术（Hinnant 算法），`datetime_date` 字段越界按算术外推不校验；`datetime_format` 为模板制（字母 y/m/d/H/M/S/f 连续重复次数 = 输出位数，不足补零、超宽自然展开，其余字符原样），返回 snprintf 语义。
 - `dump` 默认关闭；启用后占用 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT` 处理器，关闭恢复 `SIG_DFL`（原 C++ 的 Windows 行为对应 `SetUnhandledExceptionFilter(NULL)`）。POSIX 崩溃转储在信号上下文里尽力而为（无堆分配，但 `backtrace`/目录枚举/时区换算非严格 async-signal-safe）；多线程同时崩溃时 `SA_RESETHAND` 保证只写一份转储，其余线程直接按默认动作终止。`dump_set_directory` 目录长度上限 1000 字节（含分隔符），超长打印错误并保持原值。文本转储要定位到行号需保留带 `-g` 的对应二进制，方法见「崩溃转储 dump」章节。
-- `httpserver` 不设防（除头文件注明可为 NULL 的参数外传 NULL 会崩）；每连接单请求 `Connection: close`，请求头/body 各上限 4096 字节，只识别 `Content-Length`，不支持 keep-alive/chunked/`Expect: 100-continue`/pipeline；解析失败自动 400、路由不命中自动 404；路由/中间件须在 `hs_run()` 前注册（上限 64/16）；单线程串行、无读超时，慢客户端会阻塞后续连接；cogo 下须先 `cogo_netio_install()` 再 `hs_create()`。
+- `httpserver` 不设防（除头文件注明可为 NULL 的参数外传 NULL 会崩）；每连接单请求 `Connection: close`，请求头/body 各上限 4096 字节，只识别 `Content-Length`，不支持 keep-alive/chunked/`Expect: 100-continue`/pipeline；解析失败自动 400、路由不命中自动 404；路由/中间件须在 `hs_run()` 前注册（上限 64/16）；默认单线程串行、无读超时、慢客户端会阻塞后续连接；设置 `hs_set_spawn()` 后每连接独立任务并发（上限 64，`exitflag` 退出等待活跃任务排空），handler/中间件共享数据需自行同步；cogo 下须先 `cogo_netio_install()` 再 `hs_create()`。

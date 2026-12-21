@@ -2,17 +2,20 @@
  * Copyright (C): 2025-2026, codeofcc. All rights reserved.
  * @file : httpserver.h
  * @brief : 极简 HTTP/1.1 接入服务器（单请求/连接，Connection: close）。
- *          设计约束：不依赖 cogo、不使用线程（零 pthread / CreateThread），只用 libc + 平台 socket。
+ *          设计约束：不依赖 cogo、不创建线程（零 pthread / CreateThread），只用 libc + 平台 socket。
  *          默认写法是阻塞串行：hs_run() 里 accept → 读请求 → 中间件 → 路由 handler → 响应 → close。
+ *          可用 hs_set_spawn() 注册连接任务调度器（如 cogo_go 适配器）：accept 后把连接交给独立任务执行，
+ *          hs_run() 继续 accept；未注册时保持默认串行行为。
  *          内部 accept 使用短超时轮询（poll（POSIX）/ WSAPoll（Windows）+ 非阻塞 accept），每轮检查 *exitflag；
  *          装上 cogo netio hook（cogo_netio_install，须在 hs_create 之前安装）并在协程里调 hs_run() 时，
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
- * @version : 1.0.0
+ * @version : 1.1.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
+ * - 2026.12.21 增加 hs_set_spawn 连接任务调度钩子（默认串行不变）
  *
  * 协议与处理契约：
  * - 单请求语义：每连接只解析一个请求，响应固定 Connection: close；不支持 keep-alive / chunked /
@@ -31,8 +34,14 @@
  *   body 为 "not found\n"）后 close。
  *   中间件返回非 0 拦截：不再调用后续中间件和 handler，随后 close；中间件应在返回前自行 hs_respond，
  *   否则客户端收到空连接关闭。handler 返回后库 close（成功 hs_takeover 除外）。
- * - 单线程串行：hs_run() 同一时刻只处理一个连接，处理完才 accept 下一个；不提供并发/线程安全。
- *   请求读取与 handler 执行期间不检查 exitflag；无读超时，慢客户端会阻塞后续连接。
+ * - 默认单线程串行：未调用 hs_set_spawn() 时 hs_run() 同一时刻只处理一个连接，处理完才 accept 下一个；
+ *   不提供线程安全保证。请求读取与 handler 执行期间不检查 exitflag；无读超时，慢客户端会阻塞后续连接。
+ * - 连接任务并发模式：调用 hs_set_spawn() 后，每个 accept 的连接交给 spawn 调度为独立任务，任务内流程
+ *   不变（读取解析→中间件→handler→响应/close）。hs_run() 只负责 accept，因此某连接在读取、中间件或
+ *   handler 中等待时不会挡住 accept 和其他连接。每个连接拥有独立 hs_conn_t；不同连接的回调可在阻塞点
+ *   交错执行，宿主调度器有多个工作线程时可能真正并行，handler/中间件/user 共享数据须调用方自行同步。
+ *   请求处理期间不检查 exitflag、不打断活跃连接；无读超时，慢客户端占用一个连接任务直到完成/断开；
+ *   同时处理连接上限 64，超过上限的新连接直接 close。纯 CPU 长计算仍会占住宿主工作线程。
  * - 注册表：路由/中间件必须在 hs_run() 之前注册完（运行中只读、无锁；运行中再注册属未定义行为）。
  *   每服务器最多 64 条路由（按成功调用 hs_add_handler 次数计）、16 个中间件；method/path 在注册时由库
  *   拷贝保存（调用方字符串可释放）；路由按方法分 map：9 个常用方法用固定数组槽，其它方法名动态进扩展
@@ -58,7 +67,7 @@ extern "C" {
 
 /// @brief 服务器句柄（不透明）
 typedef struct hs_server hs_server_t;
-/// @brief 单个连接句柄（不透明；只在当前中间件/handler 调用期间有效）
+/// @brief 单个连接句柄（不透明；每连接独立，只在当前中间件/handler 调用期间有效）
 typedef struct hs_conn hs_conn_t;
 
 /// @brief 已解析的请求；内存归库所有，中间件/handler 返回后失效
@@ -96,6 +105,25 @@ typedef int (*hs_midware_fn)(hs_conn_t *c, const hs_request_t *req, void *user);
 typedef void (*hs_handler_fn)(hs_conn_t *c, const hs_request_t *req, void *user);
 
 /**
+ * @brief 连接任务入口（库内部使用；宿主只负责调度调用，不解释 arg）
+ * @param arg 连接任务参数（库分配；宿主只应原样传给 fn(arg)）
+ */
+typedef void (*hs_task_fn)(void *arg);
+
+/**
+ * @brief 连接任务调度回调：把连接任务交给宿主执行环境（如 cogo_go 协程）
+ * @param fn 任务入口（不得为 NULL）
+ * @param arg 任务参数（库分配；宿主只应把原值传给 fn(arg)，不得解引用或另作他用；fn 返回后由库回收）
+ * @param user hs_set_spawn() 注册时传入的用户指针（可为 NULL）
+ * @return 0=调度成功：宿主保证之后恰好调用一次 fn(arg)；非 0=调度失败：库立即关闭该连接并回收任务，
+ *         不调用 fn
+ * @note 在 hs_run() 的 accept 路径（hs_run 所在线程）中调用；应只做调度并尽快返回，不得阻塞。
+ *       成功必须保证恰好调用一次 fn(arg)；失败时不得调用 fn。fn(arg) 返回即该连接任务结束（库回收任务）。
+ *       任务可在同一线程的后续调度点执行，也可由宿主的其他调度线程执行（执行环境由宿主保证）。
+ */
+typedef int (*hs_spawn_fn)(hs_task_fn fn, void *arg, void *user);
+
+/**
  * @brief 创建并监听 HTTP 服务器（内部 socket+bind+listen）
  * @param bind_ip 绑定的 IPv4 地址字符串（点分十进制，如 "127.0.0.1" / "192.168.0.10"）；
  *                NULL、"" 或 "0.0.0.0" 表示绑定 INADDR_ANY；非法 IPv4 字符串返回 NULL
@@ -119,6 +147,7 @@ int hs_port(const hs_server_t *hs);
 /**
  * @brief 关闭监听并释放服务器全部内部资源
  * @note 只能在 hs_run() 返回后调用（或从未调用 hs_run() 时）；不得与 hs_run() 并发调用。
+ *       设置 hs_set_spawn() 时，hs_run() 返回前已等待全部活跃连接任务结束。
  *       hs 不得为 NULL（未设防）。
  */
 void hs_destroy(hs_server_t *hs);
@@ -154,15 +183,33 @@ int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_han
 int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
 
 /**
- * @brief 阻塞运行 accept 循环（单连接串行）
+ * @brief 设置连接任务调度器：每个 accept 的连接交给独立任务执行（如 cogo 协程并发处理）
+ * @param hs 服务器句柄
+ * @param spawn 任务调度回调（不得为 NULL，未设防；如用 cogo_go 封装的适配器）
+ * @param user 透传给 spawn 的用户指针（可为 NULL）
+ * @note 须在 hs_run() 之前调用；未调用时 hs_run() 保持单连接串行阻塞行为。多次调用以最后一次为准。
+ *       spawn 返回 0 后，该连接在 fn(arg) 任务中执行完整流程，hs_run() 继续 accept 下一个连接。
+ *       同时处理连接上限固定 64：达到上限时新连接立即 close，不调用 spawn；连接任务分配失败同样直接 close。
+ *       exitflag 置位后 hs_run() 停止 accept，等待所有活跃连接任务结束（fn 返回）后才返回，期间不再接新连接。
+ *       每个连接拥有独立 hs_conn_t；多连接回调可交错/并行执行，handler/中间件/user 共享数据须调用方同步；
+ *       路由/中间件表仍须在 hs_run() 前注册完且运行中只读。cbase 自身不创建线程，执行环境由宿主提供。
+ */
+void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user);
+
+/**
+ * @brief 阻塞运行 accept 循环（默认单连接串行；设置 hs_set_spawn() 后每连接独立任务并发处理）
  * @param hs 服务器句柄
  * @param exitflag 退出标志指针：*exitflag != 0 时退出；可传 NULL = 永不退出。
  *        必须指向 volatile sig_atomic_t（可从信号处理器/其他线程/协程置位；信号处理器只能写此类型）
  * @note 内部用 poll（POSIX）/ WSAPoll（Windows）+ 非阻塞 accept，等待超时约 100ms，每轮检查 *exitflag；
- *       退出延迟 ≤ 约 100ms + 当前请求处理时间（处理请求期间不打断）。
- *       瞬时 accept 错误（EINTR/ECONNABORTED/EAGAIN 等）继续循环；其他错误返回。
+ *       默认串行模式退出延迟 ≤ 约 100ms + 当前请求处理时间（处理请求期间不打断）；设置 hs_set_spawn() 后
+ *       退出延迟 ≤ 约 100ms + 等待所有活跃连接任务结束（所有 fn 返回后返回）。
+ *       瞬时 accept 错误（EINTR/ECONNABORTED/EAGAIN 等）继续循环；其他错误同样停止 accept，等待活跃连接
+ *       任务结束（如有）后返回。
  *       cogo：须在 hs_create() 之前调用 cogo_netio_install()（socket() 时登记 fd）；在协程里调 hs_run()
  *       并已装 hook 时，poll/accept/recv/send 等待被 hook 挂起 = 协程异步（零线程）。
+ *       配合 hs_set_spawn() 注册基于 cogo_go 的适配器时，每个连接在独立协程中处理，一个连接的等待不会
+ *       挡住 accept 和其他连接；多工作线程调度器下不同连接可并行。
  */
 void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag);
 

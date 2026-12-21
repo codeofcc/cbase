@@ -5,10 +5,11 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.0.0
+ * @version : 1.1.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
+ * - 2026.12.21 增加 hs_set_spawn 连接任务调度（每连接独立状态 + 活跃连接上限/退出等待）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -34,6 +35,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
 #ifdef _MSC_VER
 #pragma comment(lib, "ws2_32.lib")
 #endif
@@ -64,8 +66,9 @@ typedef socklen_t _hs_socklen_t;
 #define _HS_PARSE_CAP (_HS_HEAD_MAX + 1)
 #define _HS_PENDING_CAP (_HS_HEAD_MAX + 1)
 #define _HS_MAX_HANDLERS 64
-#define _HS_COMMON_METHOD_COUNT 9
 #define _HS_MAX_MIDWARES 16
+#define _HS_MAX_CONNS 64
+#define _HS_COMMON_METHOD_COUNT 9
 #define _HS_ACCEPT_TIMEOUT_MS 100
 #define _HS_RESP_NONE 0
 #define _HS_RESP_HEAD 1
@@ -112,10 +115,73 @@ struct hs_server
 	_hs_route_map_t *any_routes;                        /* NULL/"*" 任意方法 */
 	int route_count;
 	_hs_midware_t *midwares; /* cbase array，上限 _HS_MAX_MIDWARES */
-	hs_conn_t conn;
+	hs_spawn_fn spawn;       /* NULL=默认单连接串行；非 NULL=每连接任务 */
+	void *spawn_user;
+	volatile long active_conns; /* 活跃连接任务数（跨线程原子访问） */
+	volatile long route_lock;   /* spawn 模式下串行化 cbase map 的共享工作槽 */
 };
 
+typedef struct _hs_conn_task
+{
+	hs_server_t *hs;
+	intptr_t fd;
+	hs_conn_t conn;
+} _hs_conn_task_t;
+
 /* ---- 平台错误码 / 等待 ---- */
+static long _hs_atomic_inc(volatile long *p)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	return (long)InterlockedIncrement((volatile LONG *)p);
+#else
+	return __atomic_add_fetch(p, 1L, __ATOMIC_ACQ_REL);
+#endif
+}
+
+static long _hs_atomic_dec(volatile long *p)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	return (long)InterlockedDecrement((volatile LONG *)p);
+#else
+	return __atomic_sub_fetch(p, 1L, __ATOMIC_ACQ_REL);
+#endif
+}
+
+static long _hs_atomic_load(const volatile long *p)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	return (long)InterlockedCompareExchange((volatile LONG *)p, 0, 0);
+#else
+	return __atomic_load_n(p, __ATOMIC_ACQUIRE);
+#endif
+}
+
+/* cbase map 查询会写共享工作槽（entries[capacity]），spawn 模式下多任务查询需串行 */
+static void _hs_lock_acquire(volatile long *p)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	while (InterlockedCompareExchange((volatile LONG *)p, 1, 0) != 0)
+	{
+	}
+#else
+	while (__atomic_exchange_n(p, 1L, __ATOMIC_ACQUIRE) != 0L)
+	{
+		while (__atomic_load_n(p, __ATOMIC_RELAXED) != 0L)
+		{
+		}
+	}
+#endif
+}
+
+static void _hs_lock_release(volatile long *p)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	InterlockedExchange((volatile LONG *)p, 0);
+#else
+	__atomic_store_n(p, 0L, __ATOMIC_RELEASE);
+#endif
+}
+
 static int _hs_would_block(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -819,28 +885,41 @@ static int _hs_find_handler(hs_server_t *hs, const char *method, const char *pat
 {
 	_hs_route_map_t *routes = NULL;
 	int idx = _hs_common_method_index(method);
+	int found = 0;
+	int locked = hs->spawn != NULL;
 
+	if (locked)
+	{
+		_hs_lock_acquire(&hs->route_lock);
+	}
 	/* 先查请求方法自己的 map：常用 9 个走固定数组，其它方法走扩展 map */
 	if (idx >= 0)
 	{
 		if (_hs_lookup_handler(hs->methods[idx], path, out))
 		{
-			return 1;
+			found = 1;
+			goto done;
 		}
 	}
 	else if (map_try_get(hs->ext_methods, method, &routes) && routes != NULL)
 	{
 		if (_hs_lookup_handler(routes, path, out))
 		{
-			return 1;
+			found = 1;
+			goto done;
 		}
 	}
 	/* 未命中再查 NULL/"*" 任意方法 map */
 	if (_hs_lookup_handler(hs->any_routes, path, out))
 	{
-		return 1;
+		found = 1;
 	}
-	return 0;
+done:
+	if (locked)
+	{
+		_hs_lock_release(&hs->route_lock);
+	}
+	return found;
 }
 
 static void _hs_free_routes(hs_server_t *hs)
@@ -1168,6 +1247,12 @@ int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user)
 	return 0;
 }
 
+void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user)
+{
+	hs->spawn = spawn;
+	hs->spawn_user = user;
+}
+
 /* ---- 连接处理 ---- */
 static void _hs_close_conn_if_needed(hs_conn_t *c)
 {
@@ -1177,9 +1262,8 @@ static void _hs_close_conn_if_needed(hs_conn_t *c)
 	}
 }
 
-static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
+static void _hs_handle_conn(hs_server_t *hs, hs_conn_t *c, intptr_t fd)
 {
-	hs_conn_t *c = &hs->conn;
 	hs_request_t req;
 	size_t i;
 
@@ -1213,6 +1297,15 @@ static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
 	_hs_close_conn_if_needed(c);
 }
 
+static void _hs_conn_task_main(void *arg)
+{
+	_hs_conn_task_t *task = (_hs_conn_task_t *)arg;
+	hs_server_t *hs = task->hs;
+	_hs_handle_conn(hs, &task->conn, task->fd);
+	free(task);
+	(void)_hs_atomic_dec(&hs->active_conns);
+}
+
 void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag)
 {
 	while (exitflag == NULL || *exitflag == 0)
@@ -1228,7 +1321,7 @@ void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag)
 			{
 				continue;
 			}
-			return;
+			goto drain;
 		}
 		{
 			intptr_t cfd = _hs_accept_one(hs->listen_fd);
@@ -1238,9 +1331,42 @@ void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag)
 				{
 					continue;
 				}
-				return;
+				goto drain;
 			}
-			_hs_handle_conn(hs, cfd);
+			if (hs->spawn == NULL)
+			{
+				hs_conn_t conn;
+				_hs_handle_conn(hs, &conn, cfd);
+			}
+			else
+			{
+				_hs_conn_task_t *task;
+				if (_hs_atomic_load(&hs->active_conns) >= _HS_MAX_CONNS)
+				{
+					_HS_CLOSE(cfd);
+					continue;
+				}
+				task = (_hs_conn_task_t *)malloc(sizeof(*task));
+				if (!task)
+				{
+					_HS_CLOSE(cfd);
+					continue;
+				}
+				task->hs = hs;
+				task->fd = cfd;
+				(void)_hs_atomic_inc(&hs->active_conns);
+				if (hs->spawn(_hs_conn_task_main, task, hs->spawn_user) != 0)
+				{
+					(void)_hs_atomic_dec(&hs->active_conns);
+					free(task);
+					_HS_CLOSE(cfd);
+				}
+			}
 		}
+	}
+drain:
+	while (_hs_atomic_load(&hs->active_conns) > 0)
+	{
+		(void)_hs_wait_fd(hs->listen_fd, 0, _HS_ACCEPT_TIMEOUT_MS);
 	}
 }

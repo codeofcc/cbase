@@ -4,10 +4,11 @@
  * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/上限/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.0.0
+ * @version : 1.1.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
+ * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/64 连接上限/退出排空测试
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -187,12 +188,14 @@ typedef struct
 {
 	hs_server_t *hs;
 	volatile sig_atomic_t exitflag;
+	volatile int done;
 } srv_ctx_t;
 
 static TINT srv_thread(void *arg)
 {
 	srv_ctx_t *x = (srv_ctx_t *)arg;
 	hs_run(x->hs, &x->exitflag);
+	x->done = 1;
 	return 0;
 }
 
@@ -200,6 +203,7 @@ static void srv_start(srv_ctx_t *x, Thread *th, hs_server_t *hs)
 {
 	x->hs = hs;
 	x->exitflag = 0;
+	x->done = 0;
 	thread_create(th, srv_thread, x);
 }
 
@@ -208,6 +212,173 @@ static void srv_stop(srv_ctx_t *x, Thread *th)
 {
 	x->exitflag = 1;
 	thread_join(*th, 0);
+}
+
+/* ---- spawn 钩子测试替身 ---- */
+typedef struct test_spawn_item
+{
+	hs_task_fn fn;
+	void *arg;
+} test_spawn_item_t;
+
+static Mutex g_spawn_mtx;
+static int g_spawn_queue_mode = 0;
+static int g_spawn_fail_next = 0;
+static int g_spawn_calls = 0;
+static int g_spawn_queue_n = 0;
+static hs_task_fn g_spawn_queue_fn[64];
+static void *g_spawn_queue_arg[64];
+
+static TINT test_spawn_worker(void *arg)
+{
+	test_spawn_item_t *it = (test_spawn_item_t *)arg;
+	hs_task_fn fn = it->fn;
+	void *targ = it->arg;
+	free(it);
+	fn(targ);
+	return 0;
+}
+
+static int test_spawn(hs_task_fn fn, void *arg, void *user)
+{
+	test_spawn_item_t *it;
+	Thread th;
+	int fail = 0;
+	int queued = 0;
+
+	(void)user;
+	mutex_lock(&g_spawn_mtx);
+	g_spawn_calls++;
+	if (g_spawn_fail_next > 0)
+	{
+		g_spawn_fail_next--;
+		fail = 1;
+	}
+	else if (g_spawn_queue_mode)
+	{
+		if (g_spawn_queue_n < 64)
+		{
+			g_spawn_queue_fn[g_spawn_queue_n] = fn;
+			g_spawn_queue_arg[g_spawn_queue_n] = arg;
+			g_spawn_queue_n++;
+			queued = 1;
+		}
+		else
+		{
+			fail = 1;
+		}
+	}
+	mutex_unlock(&g_spawn_mtx);
+	if (fail)
+	{
+		return -1;
+	}
+	if (queued)
+	{
+		return 0;
+	}
+	it = (test_spawn_item_t *)malloc(sizeof(*it));
+	if (!it)
+	{
+		return -1;
+	}
+	it->fn = fn;
+	it->arg = arg;
+	if (thread_create(&th, test_spawn_worker, it) != 0)
+	{
+		free(it);
+		return -1;
+	}
+	thread_detach(th);
+	return 0;
+}
+
+static void spawn_reset(void)
+{
+	mutex_lock(&g_spawn_mtx);
+	g_spawn_queue_mode = 0;
+	g_spawn_fail_next = 0;
+	g_spawn_calls = 0;
+	g_spawn_queue_n = 0;
+	mutex_unlock(&g_spawn_mtx);
+}
+
+/* ---- 客户端线程 ---- */
+typedef struct test_client_ctx
+{
+	int port;
+	const char *request;
+	char resp[1024];
+	volatile int done;
+	int rc;
+} test_client_ctx_t;
+
+static TINT test_client_thread(void *arg)
+{
+	test_client_ctx_t *x = (test_client_ctx_t *)arg;
+	x->rc = http_request(x->port, x->request, strlen(x->request), x->resp, sizeof(x->resp));
+	x->done = 1;
+	return 0;
+}
+
+static intptr_t test_connect_raw(int port)
+{
+	intptr_t fd = -1;
+	struct sockaddr_in a;
+#if defined(_WIN32) || defined(_WIN64)
+	{
+		SOCKET s = socket(AF_INET, SOCK_STREAM, 0);
+		if (s == INVALID_SOCKET)
+		{
+			return -1;
+		}
+		fd = (intptr_t)s;
+	}
+#else
+	{
+		int s = socket(AF_INET, SOCK_STREAM, 0);
+		if (s < 0)
+		{
+			return -1;
+		}
+		fd = (intptr_t)s;
+	}
+#endif
+	memset(&a, 0, sizeof(a));
+	a.sin_family = AF_INET;
+	a.sin_port = htons((unsigned short)port);
+	a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	if (connect(TEST_SOCK(fd), (struct sockaddr *)&a, sizeof(a)) != 0)
+	{
+		TEST_CLOSE(fd);
+		return -1;
+	}
+	return fd;
+}
+
+static int test_wait_peer_closed(intptr_t fd, int timeout_ms)
+{
+	fd_set rfds;
+	struct timeval tv;
+	int r;
+	char b;
+	int n;
+
+	FD_ZERO(&rfds);
+	FD_SET(TEST_SOCK(fd), &rfds);
+	tv.tv_sec = timeout_ms / 1000;
+	tv.tv_usec = (timeout_ms % 1000) * 1000;
+#if defined(_WIN32) || defined(_WIN64)
+	r = select(0, &rfds, NULL, NULL, &tv);
+#else
+	r = select((int)TEST_SOCK(fd) + 1, &rfds, NULL, NULL, &tv);
+#endif
+	if (r <= 0)
+	{
+		return 0;
+	}
+	n = (int)recv(TEST_SOCK(fd), &b, 1, 0);
+	return n <= 0;
 }
 
 /* ---- 路由/响应回调 ---- */
@@ -923,6 +1094,287 @@ static void test_exitflag(void)
 	hs_destroy(hs);
 }
 
+/* ---- 7. spawn 并发任务 ---- */
+static volatile int g_spawn_slow_entered = 0;
+static volatile int g_spawn_slow_release = 0;
+
+static void on_spawn_slow(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)req;
+	(void)user;
+	g_spawn_slow_entered = 1;
+	while (!g_spawn_slow_release)
+	{
+		thread_sleep(5);
+	}
+	hs_respond(c, 200, "text/plain", "slow", 4);
+}
+
+static void on_spawn_fast(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)req;
+	(void)user;
+	hs_respond(c, 200, "text/plain", "fast", 4);
+}
+
+static void test_spawn_concurrency(void)
+{
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread srv_th;
+	Thread slow_th;
+	Thread fast_th;
+	test_client_ctx_t slowc;
+	test_client_ctx_t fastc;
+	int port;
+	int i;
+	int fast_joined = 0;
+	int slow_joined = 0;
+
+	spawn_reset();
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "hs_create(spawn concurrency)");
+	if (!hs)
+	{
+		return;
+	}
+	port = hs_port(hs);
+	CHECK(hs_add_handler(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow");
+	CHECK(hs_add_handler(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast");
+	hs_set_spawn(hs, test_spawn, NULL);
+	g_spawn_slow_entered = 0;
+	g_spawn_slow_release = 0;
+	memset(&slowc, 0, sizeof(slowc));
+	slowc.port = port;
+	slowc.request = "GET /slow HTTP/1.1\r\nHost: t\r\n\r\n";
+	memset(&fastc, 0, sizeof(fastc));
+	fastc.port = port;
+	fastc.request = "GET /fast HTTP/1.1\r\nHost: t\r\n\r\n";
+	srv_start(&ctx, &srv_th, hs);
+	thread_create(&slow_th, test_client_thread, &slowc);
+	for (i = 0; i < 300 && !g_spawn_slow_entered; i++)
+	{
+		thread_sleep(10);
+	}
+	CHECK(g_spawn_slow_entered, "slow handler entered");
+	thread_create(&fast_th, test_client_thread, &fastc);
+	for (i = 0; i < 300 && !fastc.done; i++)
+	{
+		thread_sleep(10);
+	}
+	CHECK(fastc.done, "fast request completes while slow handler blocked");
+	if (fastc.done)
+	{
+		thread_join(fast_th, 0);
+		fast_joined = 1;
+		CHECK(fastc.rc > 0 && strstr(fastc.resp, " 200 ") != NULL, "fast status 200");
+		CHECK(body_equals(fastc.resp, fastc.rc, "fast", 4), "fast body");
+	}
+	g_spawn_slow_release = 1;
+	for (i = 0; i < 300 && !slowc.done; i++)
+	{
+		thread_sleep(10);
+	}
+	CHECK(slowc.done, "slow request completes after release");
+	if (slowc.done)
+	{
+		thread_join(slow_th, 0);
+		slow_joined = 1;
+		CHECK(slowc.rc > 0 && strstr(slowc.resp, " 200 ") != NULL, "slow status 200");
+		CHECK(body_equals(slowc.resp, slowc.rc, "slow", 4), "slow body");
+	}
+	if (!fast_joined)
+	{
+		thread_join(fast_th, 0);
+		CHECK(fastc.rc > 0 && strstr(fastc.resp, " 200 ") != NULL, "fast late status 200");
+	}
+	if (!slow_joined)
+	{
+		thread_join(slow_th, 0);
+		CHECK(slowc.rc > 0 && strstr(slowc.resp, " 200 ") != NULL, "slow late status 200");
+	}
+	srv_stop(&ctx, &srv_th);
+	spawn_reset();
+	hs_destroy(hs);
+}
+
+static void test_spawn_fail(void)
+{
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread srv_th;
+	char resp[1024];
+	int port;
+	int rc;
+
+	spawn_reset();
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "hs_create(spawn fail)");
+	if (!hs)
+	{
+		return;
+	}
+	port = hs_port(hs);
+	CHECK(hs_add_handler(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast(fail)");
+	hs_set_spawn(hs, test_spawn, NULL);
+	mutex_lock(&g_spawn_mtx);
+	g_spawn_fail_next = 1;
+	mutex_unlock(&g_spawn_mtx);
+	srv_start(&ctx, &srv_th, hs);
+	rc = http_get(port, "/fast", resp, sizeof(resp));
+	CHECK(rc <= 0, "spawn failure closes connection without response");
+	rc = http_get(port, "/fast", resp, sizeof(resp));
+	CHECK(rc > 0 && strstr(resp, " 200 ") != NULL, "request after spawn failure works");
+	srv_stop(&ctx, &srv_th);
+	spawn_reset();
+	hs_destroy(hs);
+}
+
+static void test_spawn_drain(void)
+{
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread srv_th;
+	Thread cli_th;
+	test_client_ctx_t cli;
+	int port;
+	int i;
+
+	spawn_reset();
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "hs_create(spawn drain)");
+	if (!hs)
+	{
+		return;
+	}
+	port = hs_port(hs);
+	CHECK(hs_add_handler(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow(drain)");
+	hs_set_spawn(hs, test_spawn, NULL);
+	g_spawn_slow_entered = 0;
+	g_spawn_slow_release = 0;
+	memset(&cli, 0, sizeof(cli));
+	cli.port = port;
+	cli.request = "GET /slow HTTP/1.1\r\nHost: t\r\n\r\n";
+	srv_start(&ctx, &srv_th, hs);
+	thread_create(&cli_th, test_client_thread, &cli);
+	for (i = 0; i < 300 && !g_spawn_slow_entered; i++)
+	{
+		thread_sleep(10);
+	}
+	CHECK(g_spawn_slow_entered, "drain slow handler entered");
+	ctx.exitflag = 1;
+	thread_sleep(250);
+	CHECK(ctx.done == 0, "hs_run waits active connections after exitflag");
+	g_spawn_slow_release = 1;
+	for (i = 0; i < 300 && !cli.done; i++)
+	{
+		thread_sleep(10);
+	}
+	CHECK(cli.done, "drain client completed");
+	if (cli.done)
+	{
+		thread_join(cli_th, 0);
+		CHECK(cli.rc > 0 && strstr(cli.resp, " 200 ") != NULL, "drain response 200");
+		CHECK(body_equals(cli.resp, cli.rc, "slow", 4), "drain response body");
+	}
+	else
+	{
+		thread_join(cli_th, 0);
+	}
+	thread_join(srv_th, 0);
+	CHECK(ctx.done == 1, "hs_run returned after active connection done");
+	spawn_reset();
+	hs_destroy(hs);
+}
+
+static void test_spawn_cap(void)
+{
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread srv_th;
+	intptr_t clients[65];
+	int connected = 0;
+	int i;
+	int n = 0;
+	int calls = 0;
+	hs_task_fn fns[64];
+	void *args[64];
+	int port;
+
+	spawn_reset();
+	mutex_lock(&g_spawn_mtx);
+	g_spawn_queue_mode = 1;
+	mutex_unlock(&g_spawn_mtx);
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "hs_create(spawn cap)");
+	if (!hs)
+	{
+		spawn_reset();
+		return;
+	}
+	port = hs_port(hs);
+	hs_set_spawn(hs, test_spawn, NULL);
+	srv_start(&ctx, &srv_th, hs);
+	for (i = 0; i < 65; i++)
+	{
+		clients[i] = test_connect_raw(port);
+		if (clients[i] < 0)
+		{
+			CHECK(0, "raw connect for cap test");
+			break;
+		}
+		connected++;
+	}
+	for (i = 0; i < 300; i++)
+	{
+		mutex_lock(&g_spawn_mtx);
+		n = g_spawn_queue_n;
+		calls = g_spawn_calls;
+		mutex_unlock(&g_spawn_mtx);
+		if (calls >= 64 && n >= 64)
+		{
+			break;
+		}
+		thread_sleep(10);
+	}
+	if (connected == 65)
+	{
+		CHECK(test_wait_peer_closed(clients[64], 2000), "65th connection closed by cap");
+	}
+	mutex_lock(&g_spawn_mtx);
+	n = g_spawn_queue_n;
+	calls = g_spawn_calls;
+	mutex_unlock(&g_spawn_mtx);
+	CHECK(connected == 65, "65 raw clients connected");
+	CHECK(calls == 64, "spawn called exactly 64 times (cap)");
+	CHECK(n == 64, "64 connection tasks queued");
+	ctx.exitflag = 1;
+	for (i = 0; i < connected; i++)
+	{
+		TEST_CLOSE(clients[i]);
+	}
+	mutex_lock(&g_spawn_mtx);
+	n = g_spawn_queue_n;
+	if (n > 64)
+	{
+		n = 64;
+	}
+	for (i = 0; i < n; i++)
+	{
+		fns[i] = g_spawn_queue_fn[i];
+		args[i] = g_spawn_queue_arg[i];
+	}
+	mutex_unlock(&g_spawn_mtx);
+	for (i = 0; i < n; i++)
+	{
+		fns[i](args[i]);
+	}
+	thread_join(srv_th, 0);
+	CHECK(ctx.done == 1, "hs_run drained queued tasks");
+	spawn_reset();
+	hs_destroy(hs);
+}
+
 int main(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -934,6 +1386,7 @@ int main(void)
 	}
 #endif
 	setvbuf(stdout, NULL, _IONBF, 0);
+	mutex_create(&g_spawn_mtx);
 	printf("httpserver_test: create/limits\n");
 	test_create_and_limits();
 	printf("httpserver_test: routes/responses\n");
@@ -946,6 +1399,15 @@ int main(void)
 	test_takeover();
 	printf("httpserver_test: exitflag\n");
 	test_exitflag();
+	printf("httpserver_test: spawn concurrency\n");
+	test_spawn_concurrency();
+	printf("httpserver_test: spawn fail\n");
+	test_spawn_fail();
+	printf("httpserver_test: spawn drain\n");
+	test_spawn_drain();
+	printf("httpserver_test: spawn cap\n");
+	test_spawn_cap();
+	mutex_destroy(&g_spawn_mtx);
 
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
