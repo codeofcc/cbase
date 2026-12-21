@@ -15,7 +15,8 @@
  * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle
  * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
- * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（C23 #embed，低于 C23 不提供）
+ * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（声明仅 C23 #embed；实现无条件编译并导出）
+ * - 2026.12.21 hs_static_asset 修复 C11 库缺符号：实现不再受 C23 条件保护
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS

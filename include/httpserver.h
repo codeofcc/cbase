@@ -21,7 +21,8 @@
  * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、目录 index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle（handler 是路由覆盖注册，避免 add/remove 歧义）
  * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
- * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（单文件 CBASE_ASSET_DIR 1，CMake 打包脚本记录在接口注释；低于 C23 不提供）
+ * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（单文件 CBASE_ASSET_DIR 1，CMake 打包脚本记录在接口注释；低于 C23 不声明）
+ * - 2026.12.21 hs_static_asset 实现无条件编译（声明仍仅在 C23/#embed 暴露；允许 C23 消费方链接按 C11 构建的 libcbase.a）
  *
  * 协议与处理契约：
  * - 单请求语义：每连接只解析一个请求，处理完 handler 后 close（响应头一般带 Connection: close；
@@ -63,7 +64,8 @@
  *   详见函数注释。静态映射与路由一样须在 hs_run() 前注册，上下文由 hs_destroy() 释放。
  * - 嵌入资源：hs_static_asset(hs, url_path, bundle, bundle_size) 用单个目录包提供与 hs_static 相同的
  *   URL/路径/MIME/GET/HEAD 语义，不读本地文件；调用方用 C23 #embed 在编译期把目录包文件嵌入。
- *   该函数仅在 C23 且编译器支持 __has_embed 时声明，低于 C23 的编译器完全不提供。
+ *   该函数仅在 C23 且编译器支持 __has_embed 时声明，低于 C23 的编译器不声明；库实现不依赖 #embed，
+ *   始终编译进 libcbase.a 并导出符号，供按 C23 编译的消费方链接按 C11 构建的库。
  * - 响应：一次性 hs_respond / hs_respond_json；定长分段 hs_send_head + 0..N 次 hs_send；
  *   chunked 流式 hs_send_head_chunked + 0..N 次 hs_send（每次一个 chunk）+ hs_send_end 收尾（SSE 等）。
  *   三种响应方式互斥；成功调用 hs_takeover 后不能再发任何库响应。
@@ -272,7 +274,8 @@ int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir);
  * @param bundle 目录包字节指针（由 C23 #embed 嵌入的 .cpack 文件；不得为 NULL；库不拷贝）
  * @param bundle_size 目录包字节数（通常为 sizeof(bundle)）
  * @return 0 成功（内存不足、目录包格式非法或内部路由注册失败返回 -1）
- * @note 仅在 C23 且编译器支持 __has_embed 时声明（#embed 可用）；低于 C23 或不支持 #embed 的环境不提供。
+ * @note 仅在 C23 且编译器支持 __has_embed 时声明（#embed 可用）；低于 C23 或不支持 #embed 的环境不提供声明。
+ *       实现本身不使用 #embed，库内无条件编译并导出该符号，以便按 C23 编译的消费方链接受 C11 构建的 libcbase.a。
  *       目录包格式和 CMake 生成脚本见上方注释。注册时解析目录包文本索引并建立 {path,data,size} 数组；
  *       bundle 必须存活到 hs_destroy() 返回（通常为 static const 数组，由 #embed 生成）；url_path 由库拷贝。
  *       请求阶段只查内存索引、直接 hs_send 发送数据切片，不做文件 I/O、不解压。
