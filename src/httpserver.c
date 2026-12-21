@@ -5,13 +5,14 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.2.0
+ * @version : 1.3.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
  * - 2026.12.21 增加 hs_set_spawn 连接任务调度（每连接独立状态 + 活跃连接计数/退出等待）
  * - 2026.12.21 请求/body/pending 改 cbase array 动态扩容（去 4096 上限）；支持 chunked 请求体；
  *   新增 hs_send_head_chunked + hs_send_end 流式响应；去掉路由/中间件/活跃连接固定上限
+ * - 2026.12.21 增加 hs_add_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -30,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #if defined(_WIN32) || defined(_WIN64)
 #ifndef _WIN32_WINNT
@@ -92,6 +94,13 @@ typedef struct _hs_midware
 	void *user;
 } _hs_midware_t;
 
+/* 静态文件映射上下文（hs_add_static 分配，hs_destroy 统一释放） */
+typedef struct _hs_static_ctx
+{
+	char *prefix; /* URL 前缀（已去掉末尾 '/'，根为 "/"） */
+	char *dir;    /* 本地根目录（注册时拷贝） */
+} _hs_static_ctx_t;
+
 struct hs_conn
 {
 	intptr_t fd;
@@ -111,6 +120,7 @@ struct hs_server
 	map(const char *, _hs_route_map_t *) *ext_methods;  /* 扩展方法名 → 内层 path→handler map */
 	_hs_route_map_t *any_routes;                        /* NULL/"*" 任意方法 */
 	_hs_midware_t *midwares; /* cbase array，无固定条数上限 */
+	_hs_static_ctx_t **statics; /* cbase array：静态映射上下文，hs_destroy 释放 */
 	hs_spawn_fn spawn;       /* NULL=默认单连接串行；非 NULL=每连接任务 */
 	void *spawn_user;
 	volatile long active_conns; /* 活跃连接任务数（跨线程原子访问，仅用于退出等待） */
@@ -1214,6 +1224,27 @@ static void _hs_free_routes(hs_server_t *hs)
 	}
 }
 
+static void _hs_free_statics(hs_server_t *hs)
+{
+	size_t i;
+	if (hs->statics == NULL)
+	{
+		return;
+	}
+	for (i = 0; i < len(hs->statics); i++)
+	{
+		_hs_static_ctx_t *ctx = hs->statics[i];
+		if (ctx != NULL)
+		{
+			free(ctx->prefix);
+			free(ctx->dir);
+			free(ctx);
+		}
+	}
+	array_unmake(hs->statics);
+	hs->statics = NULL;
+}
+
 static int _hs_parse_ipv4(const char *s, struct in_addr *out)
 {
 	unsigned int parts[4];
@@ -1391,6 +1422,7 @@ fail:
 		_HS_CLOSE(lfd);
 	}
 	_hs_free_routes(hs);
+	_hs_free_statics(hs);
 	if (hs->midwares)
 	{
 		array_unmake(hs->midwares);
@@ -1410,6 +1442,7 @@ void hs_destroy(hs_server_t *hs)
 		hs->listen_fd = -1;
 	}
 	_hs_free_routes(hs);
+	_hs_free_statics(hs);
 	if (hs->midwares)
 	{
 		array_unmake(hs->midwares);
@@ -1486,6 +1519,471 @@ int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user)
 	}
 	hs->midwares[before] = m;
 	return 0;
+}
+
+/* ---- 静态文件服务 ---- */
+typedef struct _hs_mime_entry
+{
+	const char *ext;
+	const char *type;
+} _hs_mime_entry_t;
+
+static const _hs_mime_entry_t _hs_mimes[] = {
+	{ "html", "text/html; charset=utf-8" },
+	{ "htm", "text/html; charset=utf-8" },
+	{ "css", "text/css; charset=utf-8" },
+	{ "js", "application/javascript; charset=utf-8" },
+	{ "mjs", "application/javascript; charset=utf-8" },
+	{ "json", "application/json; charset=utf-8" },
+	{ "txt", "text/plain; charset=utf-8" },
+	{ "md", "text/markdown; charset=utf-8" },
+	{ "xml", "application/xml; charset=utf-8" },
+	{ "svg", "image/svg+xml" },
+	{ "png", "image/png" },
+	{ "jpg", "image/jpeg" },
+	{ "jpeg", "image/jpeg" },
+	{ "gif", "image/gif" },
+	{ "webp", "image/webp" },
+	{ "avif", "image/avif" },
+	{ "bmp", "image/bmp" },
+	{ "ico", "image/x-icon" },
+	{ "woff", "font/woff" },
+	{ "woff2", "font/woff2" },
+	{ "ttf", "font/ttf" },
+	{ "otf", "font/otf" },
+	{ "eot", "application/vnd.ms-fontobject" },
+	{ "mp4", "video/mp4" },
+	{ "webm", "video/webm" },
+	{ "mov", "video/quicktime" },
+	{ "mkv", "video/x-matroska" },
+	{ "flv", "video/x-flv" },
+	{ "ts", "video/mp2t" },
+	{ "m3u8", "application/vnd.apple.mpegurl" },
+	{ "mp3", "audio/mpeg" },
+	{ "m4a", "audio/mp4" },
+	{ "wav", "audio/wav" },
+	{ "ogg", "audio/ogg" },
+	{ "wasm", "application/wasm" },
+	{ "pdf", "application/pdf" },
+	{ "zip", "application/zip" },
+	{ "gz", "application/gzip" },
+	{ "tar", "application/x-tar" }
+};
+
+static char *_hs_strdup(const char *s)
+{
+	size_t n = strlen(s) + 1;
+	char *p = (char *)malloc(n);
+	if (p != NULL)
+	{
+		memcpy(p, s, n);
+	}
+	return p;
+}
+
+static int _hs_ascii_ieq(const char *a, const char *b)
+{
+	while (*a != '\0' && *b != '\0')
+	{
+		unsigned char ca = (unsigned char)*a++;
+		unsigned char cb = (unsigned char)*b++;
+		if (ca >= 'A' && ca <= 'Z')
+		{
+			ca = (unsigned char)(ca - 'A' + 'a');
+		}
+		if (cb >= 'A' && cb <= 'Z')
+		{
+			cb = (unsigned char)(cb - 'A' + 'a');
+		}
+		if (ca != cb)
+		{
+			return 0;
+		}
+	}
+	return *a == '\0' && *b == '\0';
+}
+
+static const char *_hs_static_mime(const char *path)
+{
+	const char *last_sep = NULL;
+	const char *p;
+	const char *dot;
+	const char *ext;
+	size_t i;
+
+	for (p = path; *p != '\0'; p++)
+	{
+		if (*p == '/' || *p == '\\')
+		{
+			last_sep = p;
+		}
+	}
+	p = last_sep != NULL ? last_sep + 1 : path;
+	dot = strrchr(p, '.');
+	if (dot == NULL || dot[1] == '\0')
+	{
+		return "application/octet-stream";
+	}
+	ext = dot + 1;
+	for (i = 0; i < sizeof(_hs_mimes) / sizeof(_hs_mimes[0]); i++)
+	{
+		if (_hs_ascii_ieq(ext, _hs_mimes[i].ext))
+		{
+			return _hs_mimes[i].type;
+		}
+	}
+	return "application/octet-stream";
+}
+
+static void _hs_static_error(hs_conn_t *c, int is_head, int status, const char *body)
+{
+	size_t len = strlen(body);
+	if (is_head)
+	{
+		(void)hs_send_head(c, status, "text/plain; charset=utf-8", len);
+	}
+	else
+	{
+		(void)hs_respond(c, status, "text/plain; charset=utf-8", body, len);
+	}
+}
+
+static int _hs_static_relative(const char *prefix, const char *path, const char **out)
+{
+	size_t plen;
+	if (strcmp(prefix, "/") == 0)
+	{
+		if (path[0] != '/')
+		{
+			return 0;
+		}
+		*out = path + 1;
+		return 1;
+	}
+	plen = strlen(prefix);
+	if (strncmp(path, prefix, plen) != 0)
+	{
+		return 0;
+	}
+	if (path[plen] == '\0')
+	{
+		*out = path + plen;
+		return 1;
+	}
+	if (path[plen] != '/')
+	{
+		return 0;
+	}
+	*out = path + plen + 1;
+	return 1;
+}
+
+static int _hs_static_hex(char ch)
+{
+	if (ch >= '0' && ch <= '9')
+	{
+		return ch - '0';
+	}
+	if (ch >= 'a' && ch <= 'f')
+	{
+		return ch - 'a' + 10;
+	}
+	if (ch >= 'A' && ch <= 'F')
+	{
+		return ch - 'A' + 10;
+	}
+	return -1;
+}
+
+/* 返回 0=合法；-1=%XX 非法（400）；-2=禁止字符/路径穿越（403） */
+static int _hs_static_decode(const char *src, char *dst)
+{
+	size_t i = 0;
+	size_t j = 0;
+	const char *seg;
+
+	while (src[i] != '\0')
+	{
+		unsigned char ch;
+		if (src[i] == '%')
+		{
+			int hi;
+			int lo;
+			if (src[i + 1] == '\0' || src[i + 2] == '\0')
+			{
+				return -1;
+			}
+			hi = _hs_static_hex(src[i + 1]);
+			lo = _hs_static_hex(src[i + 2]);
+			if (hi < 0 || lo < 0)
+			{
+				return -1;
+			}
+			ch = (unsigned char)((hi << 4) | lo);
+			i += 3;
+		}
+		else
+		{
+			ch = (unsigned char)src[i++];
+		}
+		if (ch == 0 || ch == '\\' || ch == ':')
+		{
+			return -2;
+		}
+		dst[j++] = (char)ch;
+	}
+	dst[j] = '\0';
+	if (dst[0] == '/')
+	{
+		return -2;
+	}
+	seg = dst;
+	while (*seg != '\0')
+	{
+		const char *end;
+		if (*seg == '/')
+		{
+			seg++;
+			continue;
+		}
+		end = seg;
+		while (*end != '\0' && *end != '/')
+		{
+			end++;
+		}
+		if (end - seg >= 2 && seg[0] == '.' && seg[1] == '.')
+		{
+			return -2;
+		}
+		seg = end;
+	}
+	return 0;
+}
+
+static void _hs_static_handler(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	_hs_static_ctx_t *ctx = (_hs_static_ctx_t *)user;
+	int is_head = strcmp(req->method, "HEAD") == 0;
+	const char *rel_src = NULL;
+	char *rel = NULL;
+	char *full = NULL;
+	size_t rel_len;
+	size_t dir_len;
+	size_t full_len;
+	size_t size;
+	const char *mime;
+	FILE *f;
+	int rc;
+#if defined(_WIN32) || defined(_WIN64)
+	struct _stat64 st;
+#else
+	struct stat st;
+#endif
+
+	if (!_hs_static_relative(ctx->prefix, req->path, &rel_src))
+	{
+		_hs_static_error(c, is_head, 404, "not found\n");
+		return;
+	}
+	rel_len = strlen(rel_src);
+	rel = (char *)malloc(rel_len + 11); /* 预留追加 "index.html" */
+	if (rel == NULL)
+	{
+		_hs_static_error(c, is_head, 500, "internal server error\n");
+		return;
+	}
+	rc = _hs_static_decode(rel_src, rel);
+	if (rc != 0)
+	{
+		free(rel);
+		if (rc == -1)
+		{
+			_hs_static_error(c, is_head, 400, "bad request\n");
+		}
+		else
+		{
+			_hs_static_error(c, is_head, 403, "forbidden\n");
+		}
+		return;
+	}
+	rel_len = strlen(rel);
+	if (rel_len == 0 || rel[rel_len - 1] == '/')
+	{
+		memcpy(rel + rel_len, "index.html", 11);
+		rel_len += 10;
+	}
+	dir_len = strlen(ctx->dir);
+	full_len = dir_len + 1 + rel_len + 1;
+	full = (char *)malloc(full_len);
+	if (full == NULL)
+	{
+		free(rel);
+		_hs_static_error(c, is_head, 500, "internal server error\n");
+		return;
+	}
+	memcpy(full, ctx->dir, dir_len);
+	full[dir_len] = '/';
+	memcpy(full + dir_len + 1, rel, rel_len + 1);
+	free(rel);
+
+#if defined(_WIN32) || defined(_WIN64)
+	if (_stat64(full, &st) != 0 || (st.st_mode & _S_IFREG) == 0)
+	{
+		free(full);
+		_hs_static_error(c, is_head, 404, "not found\n");
+		return;
+	}
+	size = (size_t)st.st_size;
+#else
+	if (stat(full, &st) != 0 || !S_ISREG(st.st_mode))
+	{
+		free(full);
+		_hs_static_error(c, is_head, 404, "not found\n");
+		return;
+	}
+	size = (size_t)st.st_size;
+#endif
+	mime = _hs_static_mime(full);
+	f = fopen(full, "rb");
+	free(full);
+	if (f == NULL)
+	{
+		_hs_static_error(c, is_head, 404, "not found\n");
+		return;
+	}
+	if (hs_send_head(c, 200, mime, size) != 0)
+	{
+		fclose(f);
+		return;
+	}
+	if (!is_head)
+	{
+		char buf[16384];
+		size_t remaining = size;
+		while (remaining > 0)
+		{
+			size_t want = remaining < sizeof(buf) ? remaining : sizeof(buf);
+			size_t got = fread(buf, 1, want, f);
+			if (got == 0)
+			{
+				break;
+			}
+			if (hs_send(c, buf, got) != 0)
+			{
+				break;
+			}
+			remaining -= got;
+		}
+	}
+	fclose(f);
+}
+
+static char *_hs_static_prefix_key(const char *prefix)
+{
+	size_t n = strlen(prefix);
+	char *key;
+	if (strcmp(prefix, "/") == 0)
+	{
+		key = (char *)malloc(3);
+		if (key != NULL)
+		{
+			memcpy(key, "/*", 3);
+		}
+		return key;
+	}
+	key = (char *)malloc(n + 3);
+	if (key == NULL)
+	{
+		return NULL;
+	}
+	memcpy(key, prefix, n);
+	key[n] = '/';
+	key[n + 1] = '*';
+	key[n + 2] = '\0';
+	return key;
+}
+
+int hs_add_static(hs_server_t *hs, const char *url_path, const char *file_dir)
+{
+	_hs_static_ctx_t *ctx;
+	char *prefix_key;
+	size_t plen;
+	size_t before;
+	int rc = 0;
+
+	ctx = (_hs_static_ctx_t *)calloc(1, sizeof(*ctx));
+	if (ctx == NULL)
+	{
+		return -1;
+	}
+	plen = strlen(url_path);
+	while (plen > 1 && url_path[plen - 1] == '/')
+	{
+		plen--;
+	}
+	if (plen == 0)
+	{
+		plen = 1;
+	}
+	ctx->prefix = (char *)malloc(plen + 1);
+	if (ctx->prefix == NULL)
+	{
+		free(ctx);
+		return -1;
+	}
+	memcpy(ctx->prefix, url_path, plen);
+	ctx->prefix[plen] = '\0';
+	ctx->dir = _hs_strdup(file_dir);
+	if (ctx->dir == NULL)
+	{
+		free(ctx->prefix);
+		free(ctx);
+		return -1;
+	}
+	if (hs->statics == NULL)
+	{
+		hs->statics = array_make(_hs_static_ctx_t *, 0, 0);
+		if (hs->statics == NULL)
+		{
+			free(ctx->prefix);
+			free(ctx->dir);
+			free(ctx);
+			return -1;
+		}
+	}
+	before = len(hs->statics);
+	(void)_array_append((void **)&hs->statics, hs->statics, sizeof(*hs->statics), NULL, 1);
+	if (len(hs->statics) != before + 1)
+	{
+		free(ctx->prefix);
+		free(ctx->dir);
+		free(ctx);
+		return -1;
+	}
+	hs->statics[before] = ctx;
+	prefix_key = _hs_static_prefix_key(ctx->prefix);
+	if (prefix_key == NULL)
+	{
+		return -1;
+	}
+	if (hs_add_handler(hs, "GET", ctx->prefix, _hs_static_handler, ctx) != 0)
+	{
+		rc = -1;
+	}
+	if (hs_add_handler(hs, "GET", prefix_key, _hs_static_handler, ctx) != 0)
+	{
+		rc = -1;
+	}
+	if (hs_add_handler(hs, "HEAD", ctx->prefix, _hs_static_handler, ctx) != 0)
+	{
+		rc = -1;
+	}
+	if (hs_add_handler(hs, "HEAD", prefix_key, _hs_static_handler, ctx) != 0)
+	{
+		rc = -1;
+	}
+	free(prefix_key);
+	return rc;
 }
 
 void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user)

@@ -4,12 +4,13 @@
  * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/动态缓冲/流式/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.2.0
+ * @version : 1.3.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
  * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/退出排空测试
  * - 2026.12.21 去掉 4096 上限与 64 连接上限：增加大请求/大 header/chunked 请求/SSE 流式响应/大 pending 测试
+ * - 2026.12.21 增加 hs_add_static 静态文件测试（MIME/HEAD/index.html/路径穿越/前缀优先级）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -23,20 +24,28 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <direct.h>
+#include <sys/stat.h>
 #define TEST_SOCK(fd) ((SOCKET)(fd))
 #define TEST_CLOSE(fd) closesocket(TEST_SOCK(fd))
+#define TEST_MKDIR(path) _mkdir(path)
+#define TEST_RMDIR(path) _rmdir(path)
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #define TEST_SOCK(fd) ((int)(fd))
 #define TEST_CLOSE(fd) close(TEST_SOCK(fd))
+#define TEST_MKDIR(path) mkdir((path), 0755)
+#define TEST_RMDIR(path) rmdir(path)
 #endif
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "httpserver.h"
 #include "thread.h"
@@ -1646,6 +1655,200 @@ static void test_spawn_no_cap(void)
 	hs_destroy(hs);
 }
 
+static int test_write_text(const char *path, const char *text)
+{
+	FILE *f = fopen(path, "wb");
+	size_t len = strlen(text);
+	if (f == NULL)
+	{
+		return -1;
+	}
+	if (len > 0 && fwrite(text, 1, len, f) != len)
+	{
+		fclose(f);
+		return -1;
+	}
+	fclose(f);
+	return 0;
+}
+
+/* ---- 12. 静态文件 ---- */
+static void test_static_files(void)
+{
+	const char *tmp = getenv("TEMP");
+	char base[256];
+	char root[264];
+	char sub[272];
+	char path[600];
+	char resp[4096];
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread th;
+	int port;
+	int n;
+	size_t tl;
+
+	if (tmp == NULL || tmp[0] == '\0')
+	{
+		tmp = ".";
+	}
+	tl = strlen(tmp);
+	while (tl > 0 && (tmp[tl - 1] == '/' || tmp[tl - 1] == '\\'))
+	{
+		tl--;
+	}
+	snprintf(base, sizeof(base), "%.*s/hs_static_%lu", (int)tl, tmp,
+	         (unsigned long)time(NULL));
+	snprintf(root, sizeof(root), "%s/root", base);
+	snprintf(sub, sizeof(sub), "%s/sub", root);
+
+	CHECK(TEST_MKDIR(base) == 0, "static mkdir base");
+	CHECK(TEST_MKDIR(root) == 0, "static mkdir root");
+	CHECK(TEST_MKDIR(sub) == 0, "static mkdir sub");
+
+	snprintf(path, sizeof(path), "%s/index.html", root);
+	CHECK(test_write_text(path, "<h1>home</h1>") == 0, "write index.html");
+	snprintf(path, sizeof(path), "%s/app.js", root);
+	CHECK(test_write_text(path, "console.log(1);") == 0, "write app.js");
+	snprintf(path, sizeof(path), "%s/data.json", root);
+	CHECK(test_write_text(path, "{\"ok\":true}") == 0, "write data.json");
+	snprintf(path, sizeof(path), "%s/hello world.txt", root);
+	CHECK(test_write_text(path, "space") == 0, "write hello world.txt");
+	snprintf(path, sizeof(path), "%s/noext", root);
+	CHECK(test_write_text(path, "raw") == 0, "write noext");
+	snprintf(path, sizeof(path), "%s/index.html", sub);
+	CHECK(test_write_text(path, "subhome") == 0, "write sub/index.html");
+	snprintf(path, sizeof(path), "%s/secret.txt", base);
+	CHECK(test_write_text(path, "TOP-SECRET") == 0, "write outside secret");
+
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "static hs_create");
+	if (hs != NULL)
+	{
+		port = hs_port(hs);
+		CHECK(hs_add_static(hs, "/assets/", root) == 0, "add static /assets/");
+		CHECK(hs_add_static(hs, "/", root) == 0, "add static /");
+		srv_start(&ctx, &th, hs);
+
+		n = http_get(port, "/assets/app.js", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL,
+		      "static GET js 200");
+		CHECK(n > 0 && body_equals(resp, n, "console.log(1);", 15),
+		      "static GET js body");
+		CHECK(strstr(resp, "Content-Type: application/javascript; charset=utf-8\r\n") != NULL,
+		      "static GET js mime");
+		CHECK(strstr(resp, "Content-Length: 15\r\n") != NULL,
+		      "static GET js content-length");
+		CHECK(strstr(resp, "Connection: close\r\n") != NULL,
+		      "static GET js connection close");
+
+		n = http_get(port, "/assets/data.json", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "Content-Type: application/json; charset=utf-8\r\n") != NULL &&
+		              body_equals(resp, n, "{\"ok\":true}", 11),
+		      "static GET json mime/body");
+
+		n = http_get(port, "/assets/hello%20world.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "Content-Type: text/plain; charset=utf-8\r\n") != NULL &&
+		              body_equals(resp, n, "space", 5),
+		      "static percent decode + txt mime");
+
+		n = http_get(port, "/assets/noext", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "Content-Type: application/octet-stream\r\n") != NULL &&
+		              body_equals(resp, n, "raw", 3),
+		      "static unknown extension octet-stream");
+
+		n = http_get(port, "/assets", resp, sizeof(resp));
+		CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+		      "static prefix exact -> index.html");
+		CHECK(n > 0 && strstr(resp, "Content-Type: text/html; charset=utf-8\r\n") != NULL,
+		      "static index html mime");
+		n = http_get(port, "/assets/", resp, sizeof(resp));
+		CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+		      "static trailing slash -> index.html");
+		n = http_get(port, "/", resp, sizeof(resp));
+		CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+		      "static root / -> index.html");
+		n = http_get(port, "/assets/sub/", resp, sizeof(resp));
+		CHECK(n > 0 && body_equals(resp, n, "subhome", 7),
+		      "static nested directory index.html");
+		n = http_get(port, "/assets/sub", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL,
+		      "static directory without slash 404");
+
+		{
+			const char hreq[] = "HEAD /assets/app.js HTTP/1.1\r\nHost: t\r\n\r\n";
+			n = http_request(port, hreq, sizeof(hreq) - 1, resp, sizeof(resp));
+			CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL &&
+			              strstr(resp, "Content-Length: 15\r\n") != NULL,
+			      "static HEAD 200 + content-length");
+			CHECK(n > 0 && find_header_end(resp, n) == n,
+			      "static HEAD no body");
+		}
+		{
+			const char hreq[] = "HEAD /assets/nope.js HTTP/1.1\r\nHost: t\r\n\r\n";
+			n = http_request(port, hreq, sizeof(hreq) - 1, resp, sizeof(resp));
+			CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL &&
+			              find_header_end(resp, n) == n,
+			      "static HEAD missing -> 404 headers only");
+		}
+
+		n = http_get(port, "/assets/nope.js", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL,
+		      "static missing file 404");
+
+		n = http_get(port, "/assets/../secret.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static raw .. forbidden");
+		CHECK(n > 0 && strstr(resp, "TOP-SECRET") == NULL,
+		      "static raw .. does not leak");
+		n = http_get(port, "/assets/%2e%2e/secret.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static encoded .. forbidden");
+		n = http_get(port, "/assets/%2e%2e%2fsecret.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static encoded ../ forbidden");
+		n = http_get(port, "/assets/sub/..%2f..%2fsecret.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static nested .. forbidden");
+		n = http_get(port, "/assets/%5c..%5csecret.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static backslash forbidden");
+		n = http_get(port, "/assets/%2fetc/passwd", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static decoded absolute path forbidden");
+		n = http_get(port, "/assets/%00.txt", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+		      "static NUL forbidden");
+		n = http_get(port, "/assets/%ZZ", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 400 Bad Request\r\n") != NULL,
+		      "static malformed percent 400");
+		n = http_get(port, "/assets/%4", resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 400 Bad Request\r\n") != NULL,
+		      "static truncated percent 400");
+
+		srv_stop(&ctx, &th);
+		hs_destroy(hs);
+	}
+
+	snprintf(path, sizeof(path), "%s/index.html", root);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/app.js", root);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/data.json", root);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/hello world.txt", root);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/noext", root);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/index.html", sub);
+	(void)remove(path);
+	snprintf(path, sizeof(path), "%s/secret.txt", base);
+	(void)remove(path);
+	(void)TEST_RMDIR(sub);
+	(void)TEST_RMDIR(root);
+	(void)TEST_RMDIR(base);
+}
+
 int main(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -1668,6 +1871,8 @@ int main(void)
 	test_bad_requests();
 	printf("httpserver_test: large/chunked/stream\n");
 	test_large_chunked_stream();
+	printf("httpserver_test: static files\n");
+	test_static_files();
 	printf("httpserver_test: takeover\n");
 	test_takeover();
 	printf("httpserver_test: exitflag\n");
