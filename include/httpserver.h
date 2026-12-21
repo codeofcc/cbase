@@ -1,0 +1,201 @@
+/***********************************************************************************************************************
+ * Copyright (C): 2025-2026, codeofcc. All rights reserved.
+ * @file : httpserver.h
+ * @brief : 极简 HTTP/1.1 接入服务器（单请求/连接，Connection: close）。
+ *          设计约束：不依赖 cogo、不使用线程（零 pthread / CreateThread），只用 libc + 平台 socket。
+ *          默认写法是阻塞串行：hs_run() 里 accept → 读请求 → 中间件 → 路由 handler → 响应 → close。
+ *          内部 accept 使用短超时轮询（poll（POSIX）/ WSAPoll（Windows）+ 非阻塞 accept），每轮检查 *exitflag；
+ *          装上 cogo netio hook（cogo_netio_install，须在 hs_create 之前安装）并在协程里调 hs_run() 时，
+ *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
+ * @author : codeofcc
+ * @email :
+ * @version : 1.0.0
+ * @date : 2026/12/21
+ * @note 修改记录:
+ * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
+ *
+ * 协议与处理契约：
+ * - 单请求语义：每连接只解析一个请求，响应固定 Connection: close；不支持 keep-alive / chunked /
+ *   pipeline。请求行只接受 METHOD SP /target SP HTTP/1.1（origin-form，target 必须以 '/' 开头）。
+ * - 请求上限固定：请求头（请求行+头，含结尾 \r\n\r\n）≤ 4096 字节，body ≤ 4096 字节。只识别
+ *   Content-Length（头名大小写不敏感）；无 Content-Length 时 body_len=0；不支持
+ *   Transfer-Encoding: chunked 与 Expect: 100-continue。畸形请求行/头、头超限、body 超限、非法或
+ *   多个 Content-Length 等解析失败：库自动回 400 Bad Request（Content-Type: text/plain，
+ *   body 为 "bad request\n"）并 close，不调用中间件和 handler。
+ * - 连接流程：accept → 读取/解析请求 → 中间件链（按注册顺序）→ 路由 handler（先注册先命中）→ close。
+ *   路由都不命中：库自动回 404 Not Found（Content-Type: text/plain，body 为 "not found\n"）后 close。
+ *   中间件返回非 0 拦截：不再调用后续中间件和 handler，随后 close；中间件应在返回前自行 hs_respond，
+ *   否则客户端收到空连接关闭。handler 返回后库 close（成功 hs_takeover 除外）。
+ * - 单线程串行：hs_run() 同一时刻只处理一个连接，处理完才 accept 下一个；不提供并发/线程安全。
+ *   请求读取与 handler 执行期间不检查 exitflag；无读超时，慢客户端会阻塞后续连接。
+ * - 注册表：路由/中间件必须在 hs_run() 之前注册完（运行中只读、无锁；运行中再注册属未定义行为）。
+ *   每服务器最多 64 条路由、16 个中间件；method/path 在注册时由库拷贝保存（调用方字符串可释放）；
+ *   表满或内存不足返回 -1。
+ * - 内存/合法性：除明确注明可为 NULL 的参数外，句柄/指针参数不得为 NULL，未设防（传 NULL 会崩溃）。
+ *   hs_request_t 内的字符串指针归库所有，只在当前中间件/handler 调用期间有效；需要保存请自行拷贝。
+ * - 平台：Linux/macOS（POSIX socket）/ Windows（winsock2；hs_create 内自动 WSAStartup、hs_destroy 里
+ *   WSACleanup；MSVC 链接 ws2_32.lib，CMake 在 WIN32 下 target_link_libraries(cbase PUBLIC ws2_32)）。
+ *   hs_create 按 bind_ip 绑定 IPv4 地址（NULL/""/"0.0.0.0" 表示 INADDR_ANY），POSIX 下启用
+ *   SO_REUSEADDR，listen backlog 64。
+ */
+#ifndef HTTPSERVER_H
+#define HTTPSERVER_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <signal.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/// @brief 服务器句柄（不透明）
+typedef struct hs_server hs_server_t;
+/// @brief 单个连接句柄（不透明；只在当前中间件/handler 调用期间有效）
+typedef struct hs_conn hs_conn_t;
+
+/// @brief 已解析的请求；内存归库所有，中间件/handler 返回后失效
+typedef struct hs_request
+{
+	const char *method; ///< 请求方法原文（如 "GET" / "POST"；不转大写）
+	const char *path;   ///< 路径部分（不含 "?query"，以 '/' 开头；不做 URL 解码）
+	const char *query;  ///< '?' 之后原文；无 query 为空串 ""；不做 URL 解码
+	const char *body;   ///< 请求体（NUL 结尾，可为空串；可含内嵌 NUL，长度以 body_len 为准）
+	size_t body_len;    ///< 请求体字节数（来自 Content-Length；无则 0）
+	const char *raw;    ///< 原始请求字节（请求行起，头+body；NUL 结尾于 raw[head_len + body_len]）
+	size_t head_len;    ///< 头部字节数（含结尾 \r\n\r\n）
+} hs_request_t;
+/* 说明：method/path/query/body/raw 都是 NUL 结尾字符串（body 可含内嵌 NUL），指针生命周期仅限当前回调。
+ * raw 头止于 head_len，WebSocket 握手用 raw[0..head_len)（先自行拷走）。 */
+
+/**
+ * @brief 中间件回调：按注册顺序、在路由 handler 之前逐个调用（仅解析成功的请求）
+ * @param c 连接句柄
+ * @param req 已解析请求（只在本次调用期间有效）
+ * @param user hs_add_midware 注册时传入的用户指针（可为 NULL）
+ * @return 0=放行继续；非 0=拦截（不再调后续中间件和 handler；须在返回前自行 hs_respond，
+ *         否则该连接无响应直接 close）
+ */
+typedef int (*hs_midware_fn)(hs_conn_t *c, const hs_request_t *req, void *user);
+
+/**
+ * @brief 路由处理器：method+path 命中后调用
+ * @param c 连接句柄
+ * @param req 已解析请求（只在本次调用期间有效）
+ * @param user hs_add_handler 注册时传入的用户指针（可为 NULL）
+ * @note 返回后库 close 连接（handler 内 hs_takeover 成功则库不再 close/读写）。
+ *       未发任何响应就返回则客户端收到空连接关闭；不要保存 req 内指针。
+ */
+typedef void (*hs_handler_fn)(hs_conn_t *c, const hs_request_t *req, void *user);
+
+/**
+ * @brief 创建并监听 HTTP 服务器（内部 socket+bind+listen）
+ * @param bind_ip 绑定的 IPv4 地址字符串（点分十进制，如 "127.0.0.1" / "192.168.0.10"）；
+ *                NULL、"" 或 "0.0.0.0" 表示绑定 INADDR_ANY；非法 IPv4 字符串返回 NULL
+ * @param port 监听端口 1..65535；<=0 时用 9000
+ * @return 成功返回服务器句柄；IPv4 非法、socket/bind/listen 失败或 port>65535 返回 NULL
+ * @note 仅支持 IPv4；POSIX 下启用 SO_REUSEADDR、backlog 64；Windows 自动 WSAStartup（失败返回 NULL）。
+ *       bind_ip 只在调用期间使用，返回后调用方可释放/修改原字符串。非线程安全。
+ */
+hs_server_t *hs_create(const char *bind_ip, int port);
+
+/**
+ * @brief 关闭监听并释放服务器全部内部资源
+ * @note 只能在 hs_run() 返回后调用（或从未调用 hs_run() 时）；不得与 hs_run() 并发调用。
+ *       hs 不得为 NULL（未设防）。
+ */
+void hs_destroy(hs_server_t *hs);
+
+/**
+ * @brief 注册路由
+ * @param hs 服务器句柄
+ * @param method HTTP 方法（按原文区分大小写比较）；NULL 或 "*" 表示任意方法
+ * @param path 路径；须非空且以 '/' 开头。全等匹配；末尾单独 '*' 表示前缀匹配：去掉末尾一个 '*'
+ *             后，请求 path 以该前缀开头即命中（'*' 匹配任意字符含空串，如 "/api/" 末尾加 '*'
+ *             可匹配 "/api/" 开头任意路径，包括 "/api/" 本身）
+ * @param fn 处理函数（不得为 NULL，未设防）
+ * @param user 透传给处理函数的用户指针（可为 NULL）
+ * @return 0 成功；-1 表满或内存不足（每服务器最多 64 条路由）
+ * @note 先注册先命中，不做路径特异性排序；method/path 注册时由库拷贝保存，调用方可立即释放原字符串。
+ *       须在 hs_run() 之前调用；hs/path/fn 不得为 NULL（未设防，不做参数检查）。
+ */
+int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user);
+
+/**
+ * @brief 追加中间件（先注册先执行，解析成功的每个请求都过）
+ * @param hs 服务器句柄
+ * @param fn 中间件回调（不得为 NULL，未设防）
+ * @param user 透传给中间件的用户指针（可为 NULL）
+ * @return 0 成功；-1 表满或内存不足（每服务器最多 16 个中间件）
+ * @note 须在 hs_run() 之前调用；运行中只读无锁，运行中再注册属未定义行为。
+ */
+int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
+
+/**
+ * @brief 阻塞运行 accept 循环（单连接串行）
+ * @param hs 服务器句柄
+ * @param exitflag 退出标志指针：*exitflag != 0 时退出；可传 NULL = 永不退出。
+ *        必须指向 volatile sig_atomic_t（可从信号处理器/其他线程/协程置位；信号处理器只能写此类型）
+ * @note 内部用 poll（POSIX）/ WSAPoll（Windows）+ 非阻塞 accept，等待超时约 100ms，每轮检查 *exitflag；
+ *       退出延迟 ≤ 约 100ms + 当前请求处理时间（处理请求期间不打断）。
+ *       瞬时 accept 错误（EINTR/ECONNABORTED/EAGAIN 等）继续循环；其他错误返回。
+ *       cogo：须在 hs_create() 之前调用 cogo_netio_install()（socket() 时登记 fd）；在协程里调 hs_run()
+ *       并已装 hook 时，poll/accept/recv/send 等待被 hook 挂起 = 协程异步（零线程）。
+ */
+void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag);
+
+/**
+ * @brief 一次性响应：状态行 + Content-Type + Content-Length=len + Connection: close + body
+ * @param c 连接句柄
+ * @param status HTTP 状态码（调用方给定，库不校验范围；常见码输出标准 reason，其余由实现固定映射）
+ * @param content_type Content-Type 头；NULL → application/octet-stream
+ * @param body 响应体；len==0 时可为 NULL
+ * @param len 响应体字节数
+ * @return 0 成功，-1 失败（发送失败/已接管/本连接已进入响应状态）
+ * @note 与 hs_send_head+hs_send 二选一；响应头固定 HTTP/1.1 与 Connection: close；body 原样发送。
+ */
+int hs_respond(hs_conn_t *c, int status, const char *content_type, const void *body, size_t len);
+
+/**
+ * @brief 便捷：application/json 响应（Content-Length = strlen(json)；不校验 JSON 格式）
+ * @param json JSON 字符串（NUL 结尾，不得为 NULL，未设防）
+ * @return 0 成功，-1 失败
+ */
+int hs_respond_json(hs_conn_t *c, int status, const char *json);
+
+/**
+ * @brief 分段发送：先发响应头（给出准确 Content-Length），随后可 0..N 次 hs_send 填 body
+ * @param content_length body 总字节数（必须与后续 hs_send 实际发送总长一致；库不校验，未设防）
+ * @param content_type Content-Type 头；NULL → application/octet-stream
+ * @return 0 成功，-1 失败（发送失败/已接管/本连接已进入响应状态）
+ * @note 与 hs_respond 二选一；失败或总长不一致由调用方负责。
+ */
+int hs_send_head(hs_conn_t *c, int status, const char *content_type, size_t content_length);
+
+/**
+ * @brief 分段发送：发 body 片段（须在 hs_send_head 成功后调用）
+ * @param data 数据指针（len>0 时不得为 NULL，未设防）
+ * @param len 本次发送字节数
+ * @return 0 成功，-1 失败（发送失败/已接管/未发送响应头）
+ * @note 库不校验累计长度是否等于 content_length。
+ */
+int hs_send(hs_conn_t *c, const void *data, size_t len);
+
+/**
+ * @brief 接管连接句柄（WS 升级等）：返回平台 socket 句柄，所有权归调用方，库不再 close/读写
+ * @param c 连接句柄
+ * @param pending 可选输出：接管时库已从 socket 预读到但尚未消费的字节指针；不需要时传 NULL
+ * @param pending_len 可选输出：pending 字节数；pending 与 pending_len 要么同为 NULL，要么同非 NULL
+ * @return >=0 成功：POSIX 为 fd（按 int 使用），Windows 为 SOCKET（按 SOCKET 使用）；-1 失败
+ * @note 只能在发出任何响应前调用；成功后 hs_respond/hs_send* 均返回 -1，库不关闭该 socket。
+ *       Windows 用 closesocket((SOCKET)ret)，POSIX 用 close((int)ret)；失败判断 ret < 0。
+ *       握手用请求头在 req->raw[0..req->head_len)，先自行拷走。
+ *       pending 指向库内连接缓冲，只在当前 handler 返回前有效；若 handler 返回后还要用剩余字节，
+ *       必须在返回前拷走（无剩余时 pending 可为 NULL / pending_len=0）。
+ */
+intptr_t hs_takeover(hs_conn_t *c, const void **pending, size_t *pending_len);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* HTTPSERVER_H */

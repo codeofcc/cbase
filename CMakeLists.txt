@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.15)
 
 project(cbase
     VERSION 1.0.6
-    DESCRIPTION "C 基础库：map/queue/mq/array/objpool/thread/log/dump/codetime"
+    DESCRIPTION "C 基础库：map/queue/mq/array/objpool/thread/log/dump/httpserver/codetime"
     LANGUAGES C)
 
 option(CBASE_BUILD_TESTS "Build cbase test executables" OFF)
@@ -16,6 +16,7 @@ add_library(cbase
     src/codetime.c
     src/datetime.c
     src/dump.c
+    src/httpserver.c
     src/log.c
     src/map.c
     src/mq.c
@@ -41,9 +42,9 @@ set_target_properties(cbase PROPERTIES POSITION_INDEPENDENT_CODE ON)
 find_package(Threads REQUIRED)
 target_link_libraries(cbase PUBLIC Threads::Threads)
 
-# Windows 崩溃转储：DbgHelp（系统库，MiniDumpWriteDump）
+# Windows：崩溃转储 DbgHelp（系统库，MiniDumpWriteDump）+ httpserver Winsock
 if(WIN32)
-    target_link_libraries(cbase PUBLIC dbghelp)
+    target_link_libraries(cbase PUBLIC dbghelp ws2_32)
 endif()
 
 # MSVC：源码为 UTF-8（含中文字符串字面量），必须显式声明输入/执行字符集
@@ -73,13 +74,14 @@ if(CBASE_BUILD_TESTS)
         sort_test       # 泛型排序（asc/desc 按值 + cmp 强类型，对拍 qsort）
         datetime_test   # UTC 日期时间（timegm 对拍/闰日/外推/format 模板）
         dump_test       # 崩溃转储（快照/子进程崩溃自动转储/轮转/默认关闭/递归建目录）
+        httpserver_test # HTTP 接入服务器（绑定/路由/中间件/解析/响应/接管/上限/exitflag）
     )
         add_executable(${t} tests/${t}.c)
         target_link_libraries(${t} PRIVATE cbase)
         add_test(NAME ${t} COMMAND ${t})
     endforeach()
     if(MSVC)
-        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test sort_test datetime_test dump_test)
+        foreach(t cbase_test mq_conc mq44 smoke whitebox log_conc clock_test bigint_test spsc_test sort_test datetime_test dump_test httpserver_test)
             target_compile_options(${t} PRIVATE /utf-8)
         endforeach()
     endif()

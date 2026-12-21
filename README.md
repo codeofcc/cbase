@@ -1,6 +1,6 @@
 # cbase — C 语言基础库
 
-跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、崩溃转储、代码段计时。
+跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、崩溃转储、HTTP 接入服务器、代码段计时。
 仅依赖 libc + pthread/Win32 API，C11，无第三方依赖。
 
 ## 模块
@@ -21,16 +21,17 @@
 | spsc | `spsc.h` | SPSC 无锁环形缓冲（单生产者/单消费者，容量 2 的幂，零拷贝批量接口，cache line 对齐） |
 | sort | `sort.h` | 泛型排序（快排，header-only；`sort_asc`/`sort_desc` 按值、`sort_cmp` 比较函数强类型 `int (*)(const T*, const T*)`，仅完整语句） |
 | datetime | `datetime.h` | UTC 墙钟日期时间（接口参照 Go time 包；ns 表示精度，`int64 sec + int32 nsec` 无 2038 问题，民用历换算纯算术，格式模板制） |
+| httpserver | `httpserver.h` | 极简 HTTP/1.1 接入服务器（单请求/连接 `Connection: close`；单线程阻塞串行、零线程；路由/中间件/一次性或分段响应/连接接管；cogo netio hook 下自动协程异步） |
 
 ## 平台
 
 | 平台 | 编译器 | 状态 |
 |---|---|---|
-| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（25 项测试 + ctest + mq 多线程压力全过） |
-| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（25 项测试全过） |
-| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
-| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
-| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（25 项测试 + mq 多线程压力全过） |
+| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（26 项测试 + ctest + mq 多线程压力全过） |
+| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（26 项测试全过） |
+| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
+| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
+| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
@@ -208,6 +209,38 @@ MAPS
    - Visual Studio：直接打开 `.dmp`，配好 exe/PDB 路径后点「使用仅限本机调试进行调试」。
    - 编译时保留 `.pdb`（MSVC `/Zi` + 不删除；MinGW/zig 用 `-g` 保留 DWARF），exe 与 PDB/DWARF 版本必须与崩溃时一致。
 
+## HTTP 接入服务器（httpserver）
+
+单线程、阻塞串行的极简 HTTP/1.1 接入层：零线程、零第三方依赖，只用 libc + 平台 socket（POSIX / winsock2）。不依赖 cogo；但先调用 `cogo_netio_install()` 再 `hs_create()`，并把 `hs_run()` 放到协程里运行时，阻塞等待被 cogo netio hook 挂起，同一份代码即协程异步。
+
+- 单请求语义：每连接只处理一个请求，响应固定 `Connection: close`；请求头（含结尾 `\r\n\r\n`）≤ 4096 字节、body ≤ 4096 字节；只识别 `Content-Length`，不支持 keep-alive / chunked / pipeline / `Expect: 100-continue`。
+- 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler（先注册先命中；method 为 NULL 或 `"*"` 表示任意方法；path 末尾单独 `*` 表示前缀匹配）→ close。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
+- 响应：`hs_respond` / `hs_respond_json` 一次性响应，或 `hs_send_head` + 0..N 次 `hs_send` 分段响应（二选一）；`hs_takeover` 交出 socket 所有权（WebSocket 升级等），可带出库已预读的 pending 字节。
+- 上限与生命周期：每服务器最多 64 条路由、16 个中间件；注册的 method/path 由库拷贝；路由/中间件须在 `hs_run()` 前注册完；`hs_run` 用 `poll`（POSIX）/ `WSAPoll`（Windows）约 100ms 超时轮询 + 非阻塞 accept 检查 `*exitflag`；单线程串行、无读超时，慢客户端会阻塞后续连接。
+- 不设防：除头文件注明可为 NULL 的参数外，句柄/指针传 NULL 会崩溃。`hs_create(bind_ip, port)` 按 IPv4 点分十进制绑定（NULL/`""`/`"0.0.0.0"` 为 INADDR_ANY，非法 IPv4 返回 NULL），`port<=0` 用 9000。
+
+```c
+#include "httpserver.h"
+
+static void on_hello(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+    (void)req;
+    (void)user;
+    hs_respond(c, 200, "text/plain", "hello\n", 6);
+}
+
+int main(void)
+{
+    volatile sig_atomic_t stop = 0;
+    hs_server_t *hs = hs_create("127.0.0.1", 8080);
+    if (!hs) return 1;
+    hs_add_handler(hs, "GET", "/hello", on_hello, NULL);
+    hs_run(hs, &stop);      /* 其他线程/信号处理器里置 stop = 1 退出 */
+    hs_destroy(hs);
+    return 0;
+}
+```
+
 ## 注意事项
 
 - `mq_pop` 在 GCC/Clang 下是 statement expression，可整体求值（`int v = mq_pop(q);`、`s += mq_pop(q);` 均可）；**消费循环必须带花括号**：MSVC 分支的 mq_pop 是两条语句形态，写在无花括号的 `for`/`while` 循环体里时 unlock 会逃出循环体，导致持锁跨轮死锁（tests/mq44.c 为回归哨兵）。`mq_push` 值无意义。`mq_try_push(q, e)` / `mq_try_pop(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
@@ -225,3 +258,4 @@ MAPS
 - `sort` 的三个接口均为语句块宏（同 `array_append` 调用点展开思路），仅可作完整语句（`sort_asc(a, n);`），不可用于表达式；`a`、`n` 实参在宏内多次求值，不得带副作用。`sort_cmp` 的比较函数为强类型 `int (*)(const T *, const T *)`（T = 元素类型），返回 qsort 同款语义；排序不稳定，比较须严格弱序。
 - `datetime` 只做 UTC 墙钟（时区/闰秒/单调计时/解析不做）；ns 是表示精度非保证精度（Windows 墙钟实际亚毫秒）。民用历换算为纯算术（Hinnant 算法），`datetime_date` 字段越界按算术外推不校验；`datetime_format` 为模板制（字母 y/m/d/H/M/S/f 连续重复次数 = 输出位数，不足补零、超宽自然展开，其余字符原样），返回 snprintf 语义。
 - `dump` 默认关闭；启用后占用 `SIGSEGV/SIGBUS/SIGILL/SIGFPE/SIGABRT` 处理器，关闭恢复 `SIG_DFL`（原 C++ 的 Windows 行为对应 `SetUnhandledExceptionFilter(NULL)`）。POSIX 崩溃转储在信号上下文里尽力而为（无堆分配，但 `backtrace`/目录枚举/时区换算非严格 async-signal-safe）；多线程同时崩溃时 `SA_RESETHAND` 保证只写一份转储，其余线程直接按默认动作终止。`dump_set_directory` 目录长度上限 1000 字节（含分隔符），超长打印错误并保持原值。文本转储要定位到行号需保留带 `-g` 的对应二进制，方法见「崩溃转储 dump」章节。
+- `httpserver` 不设防（除头文件注明可为 NULL 的参数外传 NULL 会崩）；每连接单请求 `Connection: close`，请求头/body 各上限 4096 字节，只识别 `Content-Length`，不支持 keep-alive/chunked/`Expect: 100-continue`/pipeline；解析失败自动 400、路由不命中自动 404；路由/中间件须在 `hs_run()` 前注册（上限 64/16）；单线程串行、无读超时，慢客户端会阻塞后续连接；cogo 下须先 `cogo_netio_install()` 再 `hs_create()`。
