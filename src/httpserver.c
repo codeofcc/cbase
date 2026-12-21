@@ -1983,7 +1983,6 @@ static char *_hs_static_prefix_dup(const char *url_path)
 	return prefix;
 }
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
 static int _hs_asset_parse_size(const unsigned char *bundle, size_t limit,
                                 size_t *pos, size_t *out)
 {
@@ -2190,7 +2189,6 @@ static int _hs_asset_parse_bundle(const unsigned char *bundle, size_t bundle_siz
 	*out_count = count;
 	return 0;
 }
-#endif
 
 static int _hs_static_register(hs_server_t *hs, _hs_static_ctx_t *ctx)
 {
@@ -2266,7 +2264,6 @@ int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
 	return _hs_static_register(hs, ctx);
 }
 
-#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
 int hs_static_asset(hs_server_t *hs, const char *url_path,
                     const void *bundle, size_t bundle_size)
 {
@@ -2292,7 +2289,6 @@ int hs_static_asset(hs_server_t *hs, const char *url_path,
 	}
 	return _hs_static_register(hs, ctx);
 }
-#endif
 
 void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user)
 {
