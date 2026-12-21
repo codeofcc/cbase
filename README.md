@@ -214,7 +214,7 @@ MAPS
 单线程、阻塞串行的极简 HTTP/1.1 接入层：零线程、零第三方依赖，只用 libc + 平台 socket（POSIX / winsock2）。不依赖 cogo；但先调用 `cogo_netio_install()` 再 `hs_create()`，并把 `hs_run()` 放到协程里运行时，阻塞等待被 cogo netio hook 挂起，同一份代码即协程异步。
 
 - 单请求语义：每连接只处理一个请求，响应固定 `Connection: close`；请求头（含结尾 `\r\n\r\n`）≤ 4096 字节、body ≤ 4096 字节；只识别 `Content-Length`，不支持 keep-alive / chunked / pipeline / `Expect: 100-continue`。
-- 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler → close。路由按方法分 map（一个 method 一个 map，NULL/`"*"` 合并为任意方法 map）：先查请求方法自己的 map，未命中再查任意方法 map；同一方法 map 内先精确查 path（哈希直查），未命中再扫末尾 `*` 的前缀键、多个前缀命中取最长前缀；同一 method+path 重复注册由 map 覆盖（后注册生效）。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
+- 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler → close。路由按方法分 map：9 个常用方法（GET/HEAD/POST/PUT/DELETE/CONNECT/OPTIONS/TRACE/PATCH）用固定数组槽，其它方法（如 WebDAV 的 `PROPFIND`/`MKCOL`、自定义方法等）按 method 名动态放入扩展 map，NULL/`"*"` 单独存入任意方法 map；查找先查请求方法自己的 map（常用数组或扩展 map），未命中再查任意方法 map；同一方法 map 内先精确查 path（哈希直查），未命中再扫末尾 `*` 的前缀键、多个前缀命中取最长前缀；同一 method+path 重复注册由 map 覆盖（后注册生效）。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
 - 响应：`hs_respond` / `hs_respond_json` 一次性响应，或 `hs_send_head` + 0..N 次 `hs_send` 分段响应（二选一）；`hs_takeover` 交出 socket 所有权（WebSocket 升级等），可带出库已预读的 pending 字节。
 - 上限与生命周期：每服务器最多 64 条路由、16 个中间件；注册的 method/path 由库拷贝；路由/中间件须在 `hs_run()` 前注册完；`hs_run` 用 `poll`（POSIX）/ `WSAPoll`（Windows）约 100ms 超时轮询 + 非阻塞 accept 检查 `*exitflag`；单线程串行、无读超时，慢客户端会阻塞后续连接。
 - 不设防：除头文件注明可为 NULL 的参数外，句柄/指针传 NULL 会崩溃。`hs_create(bind_ip, port)` 按 IPv4 点分十进制绑定（NULL/`""`/`"0.0.0.0"` 为 INADDR_ANY，非法 IPv4 返回 NULL），`port<=0` 用 9000。

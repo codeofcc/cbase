@@ -64,7 +64,7 @@ typedef socklen_t _hs_socklen_t;
 #define _HS_PARSE_CAP (_HS_HEAD_MAX + 1)
 #define _HS_PENDING_CAP (_HS_HEAD_MAX + 1)
 #define _HS_MAX_HANDLERS 64
-#define _HS_MAX_METHODS _HS_MAX_HANDLERS
+#define _HS_COMMON_METHOD_COUNT 9
 #define _HS_MAX_MIDWARES 16
 #define _HS_ACCEPT_TIMEOUT_MS 100
 #define _HS_RESP_NONE 0
@@ -80,11 +80,10 @@ typedef struct _hs_handler
 /* 一个方法一个 map：key=注册 path 原文（末尾 '*' 为前缀键），value=handler */
 typedef map(const char *, _hs_handler_t) _hs_route_map_t;
 
-typedef struct _hs_method_routes
-{
-	char *method;             /* 方法名副本；"*" 合并任意方法 */
-	_hs_route_map_t *routes;  /* 该方法的 path→handler map */
-} _hs_method_routes_t;
+/* 常用 9 个方法固定数组槽；高频 GET/POST 放前面，静态表 strcmp 匹配 */
+static const char *_hs_common_methods[_HS_COMMON_METHOD_COUNT] = {
+	"GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "CONNECT"
+};
 
 typedef struct _hs_midware
 {
@@ -108,8 +107,9 @@ struct hs_server
 {
 	intptr_t listen_fd;
 	int port;
-	_hs_method_routes_t methods[_HS_MAX_METHODS];
-	int method_count;
+	_hs_route_map_t *methods[_HS_COMMON_METHOD_COUNT]; /* 常用 9 个方法固定数组槽 */
+	map(const char *, _hs_route_map_t *) *ext_methods;  /* 扩展方法名 → 内层 path→handler map */
+	_hs_route_map_t *any_routes;                        /* NULL/"*" 任意方法 */
 	int route_count;
 	_hs_midware_t *midwares; /* cbase array，上限 _HS_MAX_MIDWARES */
 	hs_conn_t conn;
@@ -323,17 +323,6 @@ static intptr_t _hs_accept_one(intptr_t listen_fd)
 }
 
 /* ---- 通用小工具 ---- */
-static char *_hs_strdup(const char *s)
-{
-	size_t n = strlen(s) + 1;
-	char *p = (char *)malloc(n);
-	if (p)
-	{
-		memcpy(p, s, n);
-	}
-	return p;
-}
-
 static const char *_hs_status_text(int status)
 {
 	switch (status)
@@ -813,54 +802,80 @@ static int _hs_lookup_handler(_hs_route_map_t *routes, const char *path, _hs_han
 	return 0;
 }
 
-static _hs_route_map_t *_hs_method_routes(hs_server_t *hs, const char *method)
+static int _hs_common_method_index(const char *method)
 {
 	int i;
-	for (i = 0; i < hs->method_count; i++)
+	for (i = 0; i < _HS_COMMON_METHOD_COUNT; i++)
 	{
-		if (strcmp(hs->methods[i].method, method) == 0)
+		if (strcmp(_hs_common_methods[i], method) == 0)
 		{
-			return hs->methods[i].routes;
+			return i;
 		}
 	}
-	return NULL;
+	return -1;
 }
 
 static int _hs_find_handler(hs_server_t *hs, const char *method, const char *path, _hs_handler_t *out)
 {
-	_hs_route_map_t *routes;
+	_hs_route_map_t *routes = NULL;
+	int idx = _hs_common_method_index(method);
 
-	/* 先查请求方法自己的 map；未命中再查 "*" 任意方法 map */
-	routes = _hs_method_routes(hs, method);
-	if (routes != NULL && _hs_lookup_handler(routes, path, out))
+	/* 先查请求方法自己的 map：常用 9 个走固定数组，其它方法走扩展 map */
+	if (idx >= 0)
 	{
-		return 1;
-	}
-	if (strcmp(method, "*") != 0)
-	{
-		routes = _hs_method_routes(hs, "*");
-		if (routes != NULL && _hs_lookup_handler(routes, path, out))
+		if (_hs_lookup_handler(hs->methods[idx], path, out))
 		{
 			return 1;
 		}
+	}
+	else if (map_try_get(hs->ext_methods, method, &routes) && routes != NULL)
+	{
+		if (_hs_lookup_handler(routes, path, out))
+		{
+			return 1;
+		}
+	}
+	/* 未命中再查 NULL/"*" 任意方法 map */
+	if (_hs_lookup_handler(hs->any_routes, path, out))
+	{
+		return 1;
 	}
 	return 0;
 }
 
 static void _hs_free_routes(hs_server_t *hs)
 {
-	int i;
-	for (i = 0; i < hs->method_count; i++)
+	int j;
+	size_t i;
+	for (j = 0; j < _HS_COMMON_METHOD_COUNT; j++)
 	{
-		if (hs->methods[i].routes != NULL)
+		if (hs->methods[j] != NULL)
 		{
-			map_unmake(hs->methods[i].routes);
-			hs->methods[i].routes = NULL;
+			map_unmake(hs->methods[j]);
+			hs->methods[j] = NULL;
 		}
-		free(hs->methods[i].method);
-		hs->methods[i].method = NULL;
 	}
-	hs->method_count = 0;
+	if (hs->ext_methods != NULL)
+	{
+		for (i = 0; i < cap(hs->ext_methods); i++)
+		{
+			if (map_is_entry(hs->ext_methods[i]))
+			{
+				_hs_route_map_t *routes = hs->ext_methods[i].value;
+				if (routes != NULL)
+				{
+					map_unmake(routes);
+				}
+			}
+		}
+		map_unmake(hs->ext_methods);
+		hs->ext_methods = NULL;
+	}
+	if (hs->any_routes != NULL)
+	{
+		map_unmake(hs->any_routes);
+		hs->any_routes = NULL;
+	}
 }
 
 static int _hs_parse_ipv4(const char *s, struct in_addr *out)
@@ -923,6 +938,7 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	intptr_t lfd = -1;
 	struct sockaddr_in addr;
 	struct in_addr bind_addr;
+	int i;
 
 	if (port <= 0)
 	{
@@ -963,6 +979,24 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	hs->port = port;
 	hs->midwares = array_make(_hs_midware_t, 0, 0);
 	if (!hs->midwares)
+	{
+		goto fail;
+	}
+	for (i = 0; i < _HS_COMMON_METHOD_COUNT; i++)
+	{
+		hs->methods[i] = (_hs_route_map_t *)map_make(const char *, _hs_handler_t);
+		if (!hs->methods[i])
+		{
+			goto fail;
+		}
+	}
+	hs->ext_methods = map_make(const char *, _hs_route_map_t *);
+	if (!hs->ext_methods)
+	{
+		goto fail;
+	}
+	hs->any_routes = (_hs_route_map_t *)map_make(const char *, _hs_handler_t);
+	if (!hs->any_routes)
 	{
 		goto fail;
 	}
@@ -1046,66 +1080,66 @@ void hs_destroy(hs_server_t *hs)
 
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
 {
-	const char *method_key = (method == NULL || strcmp(method, "*") == 0) ? "*" : method;
-	_hs_method_routes_t *table = NULL;
-	_hs_route_map_t *routes = NULL;
 	_hs_handler_t handler;
+	_hs_route_map_t *routes = NULL;
 	int is_new = 0;
-	int i;
+	int idx;
 
 	if (hs->route_count >= _HS_MAX_HANDLERS)
 	{
 		return -1;
 	}
-	for (i = 0; i < hs->method_count; i++)
+	handler.fn = fn;
+	handler.user = user;
+	if (method == NULL || strcmp(method, "*") == 0)
 	{
-		if (strcmp(hs->methods[i].method, method_key) == 0)
-		{
-			table = &hs->methods[i];
-			routes = table->routes;
-			break;
-		}
-	}
-	if (table == NULL)
-	{
-		char *method_copy;
-		if (hs->method_count >= _HS_MAX_METHODS)
+		if (map_add(hs->any_routes, path, handler) == 0)
 		{
 			return -1;
 		}
+		hs->route_count++;
+		return 0;
+	}
+	idx = _hs_common_method_index(method);
+	if (idx >= 0)
+	{
+		/* map_add 宏直接更新 methods[idx] 数组槽，无需手工写回 */
+		if (map_add(hs->methods[idx], path, handler) == 0)
+		{
+			return -1;
+		}
+		hs->route_count++;
+		return 0;
+	}
+	/* 扩展方法：method 名进外层 map（字符串 key 由 map 深拷贝），每个方法一个内层 path→handler map */
+	if (!map_try_get(hs->ext_methods, method, &routes) || routes == NULL)
+	{
 		routes = (_hs_route_map_t *)map_make(const char *, _hs_handler_t);
 		if (!routes)
 		{
 			return -1;
 		}
-		method_copy = _hs_strdup(method_key);
-		if (!method_copy)
+		if (map_add(hs->ext_methods, method, routes) == 0)
 		{
 			map_unmake(routes);
 			return -1;
 		}
-		table = &hs->methods[hs->method_count];
-		table->method = method_copy;
-		table->routes = routes;
-		hs->method_count++;
 		is_new = 1;
 	}
-	handler.fn = fn;
-	handler.user = user;
 	if (map_add(routes, path, handler) == 0)
 	{
 		if (is_new)
 		{
-			free(table->method);
-			table->method = NULL;
-			table->routes = NULL;
-			hs->method_count--;
+			(void)map_remove(hs->ext_methods, method);
 			map_unmake(routes);
 		}
 		return -1;
 	}
-	/* map_add 可能 resize 改变内层 map 指针，写回方法表 */
-	table->routes = routes;
+	/* 内层 map_add 可能 resize 改变 routes 指针，写回扩展外层条目 */
+	if (map_add(hs->ext_methods, method, routes) == 0)
+	{
+		return -1;
+	}
 	hs->route_count++;
 	return 0;
 }

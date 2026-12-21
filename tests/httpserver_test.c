@@ -346,6 +346,13 @@ static void on_copy(hs_conn_t *c, const hs_request_t *req, void *user)
 	hs_respond(c, 200, "text/plain", "copy", 4);
 }
 
+static void on_ext(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)user;
+	(void)req;
+	hs_respond(c, 200, "text/plain", "ext", 3);
+}
+
 /* ---- 参数/上限测试回调用 ---- */
 static void on_dummy(hs_conn_t *c, const hs_request_t *req, void *user)
 {
@@ -469,6 +476,16 @@ static void test_routes_and_responses(void)
 	strcpy(method_buf, "GET");
 	strcpy(path_buf, "/copy");
 	CHECK(hs_add_handler(hs, method_buf, path_buf, on_copy, NULL) == 0, "add /copy");
+	strcpy(method_buf, "PROPFIND");
+	strcpy(path_buf, "/prop");
+	CHECK(hs_add_handler(hs, method_buf, path_buf, on_ext, NULL) == 0, "add extension PROPFIND /prop");
+	CHECK(hs_add_handler(hs, "PROPFIND", "/prop2", on_ext, NULL) == 0, "add PROPFIND /prop2");
+	CHECK(hs_add_handler(hs, "PROPFIND", "/prop3", on_ext, NULL) == 0, "add PROPFIND /prop3");
+	CHECK(hs_add_handler(hs, "PROPFIND", "/prop4", on_ext, NULL) == 0, "add PROPFIND /prop4 (inner map resize)");
+	CHECK(hs_add_handler(hs, "QUERY", "/q", on_ext, NULL) == 0, "add extension QUERY /q");
+	CHECK(hs_add_handler(hs, "MKCOL", "/m", on_ext, NULL) == 0, "add extension MKCOL /m");
+	CHECK(hs_add_handler(hs, "SEARCH", "/s", on_ext, NULL) == 0, "add extension SEARCH /s (outer map resize)");
+	CHECK(hs_add_handler(hs, "PATCH", "/patch", on_ext, NULL) == 0, "add common PATCH /patch");
 	strcpy(method_buf, "XXX");
 	strcpy(path_buf, "/mutated");
 	CHECK(memcmp(path_buf, "/mutated", 9) == 0, "mutate original buffers after register");
@@ -529,6 +546,26 @@ static void test_routes_and_responses(void)
 	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
 	CHECK(n > 0 && body_equals(resp, n, "copy", 4), "registered strings copied");
 
+	rl = snprintf(req, sizeof(req), "PROPFIND /prop HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "ext", 3), "extension method PROPFIND route");
+
+	rl = snprintf(req, sizeof(req), "PROPFIND /prop4 HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "ext", 3), "extension inner map survives resize");
+
+	rl = snprintf(req, sizeof(req), "SEARCH /s HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "ext", 3), "extension outer map survives resize");
+
+	rl = snprintf(req, sizeof(req), "PATCH /patch HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "ext", 3), "common PATCH array slot route");
+
+	rl = snprintf(req, sizeof(req), "GET /prop HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL, "extension route isolated from GET map");
+
 	memcpy(req, hdr, strlen(hdr));
 	memcpy(req + strlen(hdr), bin, 4);
 	n = http_request(port, req, strlen(hdr) + 4, resp, sizeof(resp));
@@ -541,7 +578,10 @@ static void test_routes_and_responses(void)
 	rl = snprintf(req, sizeof(req), "DELETE /any HTTP/1.1\r\nHost: t\r\n\r\n");
 	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
 	CHECK(n > 0 && body_equals(resp, n, "any", 3), "any-method route DELETE");
-	CHECK(g_any_hits == 2, "any-method handler hits");
+	rl = snprintf(req, sizeof(req), "PROPFIND /any HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "any", 3), "any-method route extension fallback");
+	CHECK(g_any_hits == 3, "any-method handler hits");
 
 	n = http_get(port, "/nope", resp, sizeof(resp));
 	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL, "404 unmatched");
