@@ -51,8 +51,6 @@ static int g_failures = 0;
 		}                                                           \
 	} while (0)
 
-static int g_next_port = 39210;
-
 /* ---- 客户端测试工具 ---- */
 static int test_send_all(intptr_t fd, const void *data, size_t len)
 {
@@ -373,44 +371,58 @@ static int mw_dummy(hs_conn_t *c, const hs_request_t *req, void *user)
 static void test_create_and_limits(void)
 {
 	hs_server_t *hs;
-	int port = g_next_port++;
+	hs_server_t *hs2;
 	int i;
 	int ok;
+	int port;
+	int port2;
 
-	CHECK(hs_create("999.1.1.1", port) == NULL, "invalid IPv4 999");
-	CHECK(hs_create("127.0.0.1.1", port) == NULL, "invalid IPv4 five parts");
-	CHECK(hs_create("127.0.0", port) == NULL, "invalid IPv4 three parts");
-	CHECK(hs_create("127.0.0.1.", port) == NULL, "invalid IPv4 trailing dot");
-	CHECK(hs_create("localhost", port) == NULL, "invalid IPv4 hostname");
+	CHECK(hs_create("999.1.1.1", 0) == NULL, "invalid IPv4 999");
+	CHECK(hs_create("127.0.0.1.1", 0) == NULL, "invalid IPv4 five parts");
+	CHECK(hs_create("127.0.0", 0) == NULL, "invalid IPv4 three parts");
+	CHECK(hs_create("127.0.0.1.", 0) == NULL, "invalid IPv4 trailing dot");
+	CHECK(hs_create("localhost", 0) == NULL, "invalid IPv4 hostname");
+	CHECK(hs_create("127.0.0.1", -1) == NULL, "port < 0");
 	CHECK(hs_create("127.0.0.1", 65536) == NULL, "port > 65535");
 	CHECK(hs_create("127.0.0.1", 999999) == NULL, "port huge");
 
-	hs = hs_create("127.0.0.1", port);
-	CHECK(hs != NULL, "create specific IPv4");
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "create specific IPv4 ephemeral port");
+	if (hs)
+	{
+		port = hs_port(hs);
+		CHECK(port > 0 && port <= 65535, "hs_port returns valid ephemeral port");
+		hs2 = hs_create("127.0.0.1", 0);
+		CHECK(hs2 != NULL, "create second ephemeral server");
+		if (hs2)
+		{
+			port2 = hs_port(hs2);
+			CHECK(port2 > 0 && port2 <= 65535, "second hs_port valid");
+			CHECK(port != port2, "two servers get distinct ephemeral ports");
+			hs_destroy(hs2);
+		}
+		hs_destroy(hs);
+	}
+	hs = hs_create(NULL, 0);
+	CHECK(hs != NULL && hs_port(hs) > 0, "create NULL bind_ip -> INADDR_ANY");
 	if (hs)
 	{
 		hs_destroy(hs);
 	}
-	hs = hs_create(NULL, g_next_port++);
-	CHECK(hs != NULL, "create NULL bind_ip -> INADDR_ANY");
+	hs = hs_create("", 0);
+	CHECK(hs != NULL && hs_port(hs) > 0, "create empty bind_ip -> INADDR_ANY");
 	if (hs)
 	{
 		hs_destroy(hs);
 	}
-	hs = hs_create("", g_next_port++);
-	CHECK(hs != NULL, "create empty bind_ip -> INADDR_ANY");
-	if (hs)
-	{
-		hs_destroy(hs);
-	}
-	hs = hs_create("0.0.0.0", g_next_port++);
-	CHECK(hs != NULL, "create 0.0.0.0 -> INADDR_ANY");
+	hs = hs_create("0.0.0.0", 0);
+	CHECK(hs != NULL && hs_port(hs) > 0, "create 0.0.0.0 -> INADDR_ANY");
 	if (hs)
 	{
 		hs_destroy(hs);
 	}
 
-	hs = hs_create("127.0.0.1", g_next_port++);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "create for limits");
 	if (!hs)
 	{
@@ -449,18 +461,20 @@ static void test_routes_and_responses(void)
 	char req[512];
 	char method_buf[16];
 	char path_buf[32];
-	int port = g_next_port++;
+	int port;
 	int n;
 	int rl;
 	const char bin[4] = { 1, 0, 2, 3 };
 	const char hdr[] = "POST /echo HTTP/1.1\r\nHost: t\r\ncOnTeNt-LeNgTh: 4\r\n\r\n";
 
-	hs = hs_create("127.0.0.1", port);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(routes)");
 	if (!hs)
 	{
 		return;
 	}
+	port = hs_port(hs);
+	CHECK(port > 0, "routes server port");
 	CHECK(hs_add_handler(hs, "GET", "/hello", on_hello, NULL) == 0, "add /hello");
 	CHECK(hs_add_handler(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo");
 	CHECK(hs_add_handler(hs, "GET", "/json", on_json, NULL) == 0, "add /json");
@@ -644,15 +658,17 @@ static void test_middleware(void)
 	srv_ctx_t ctx;
 	Thread th;
 	char resp[2048];
-	int port = g_next_port++;
+	int port;
 	int n;
 
-	hs = hs_create("127.0.0.1", port);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(middleware)");
 	if (!hs)
 	{
 		return;
 	}
+	port = hs_port(hs);
+	CHECK(port > 0, "middleware server port");
 	CHECK(hs_add_midware(hs, mw_first, NULL) == 0, "add mw first");
 	CHECK(hs_add_midware(hs, mw_second, NULL) == 0, "add mw second");
 	CHECK(hs_add_handler(hs, "GET", "/guard", on_guarded, NULL) == 0, "add /guard");
@@ -710,15 +726,17 @@ static void test_bad_requests(void)
 	hs_server_t *hs;
 	srv_ctx_t ctx;
 	Thread th;
-	int port = g_next_port++;
+	int port;
 	int i;
 
-	hs = hs_create("127.0.0.1", port);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(bad)");
 	if (!hs)
 	{
 		return;
 	}
+	port = hs_port(hs);
+	CHECK(port > 0, "bad server port");
 	CHECK(hs_add_handler(hs, "GET", "/ok", on_ok, NULL) == 0, "add /ok");
 	srv_start(&ctx, &th, hs);
 
@@ -843,18 +861,20 @@ static void test_takeover(void)
 	Thread th;
 	char resp[2048];
 	char req[4096];
-	int port = g_next_port++;
+	int port;
 	int n;
 	int extra_len = 3000;
 	const char *head = "GET /take HTTP/1.1\r\nHost: t\r\n\r\n";
 	size_t head_len = strlen(head);
 
-	hs = hs_create("127.0.0.1", port);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(takeover)");
 	if (!hs)
 	{
 		return;
 	}
+	port = hs_port(hs);
+	CHECK(port > 0, "takeover server port");
 	CHECK(hs_add_handler(hs, "GET", "/take", on_takeover, NULL) == 0, "add /take");
 	srv_start(&ctx, &th, hs);
 
@@ -879,9 +899,8 @@ static void test_exitflag(void)
 	hs_server_t *hs;
 	srv_ctx_t ctx;
 	Thread th;
-	int port = g_next_port++;
 
-	hs = hs_create("127.0.0.1", port);
+	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(exitflag)");
 	if (!hs)
 	{

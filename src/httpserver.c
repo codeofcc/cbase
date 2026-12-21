@@ -940,11 +940,7 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	struct in_addr bind_addr;
 	int i;
 
-	if (port <= 0)
-	{
-		port = 9000;
-	}
-	if (port > 65535)
+	if (port < 0 || port > 65535)
 	{
 		return NULL;
 	}
@@ -976,7 +972,7 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 		return NULL;
 	}
 	hs->listen_fd = -1;
-	hs->port = port;
+	hs->port = 0;
 	hs->midwares = array_make(_hs_midware_t, 0, 0);
 	if (!hs->midwares)
 	{
@@ -1040,6 +1036,16 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	{
 		goto fail;
 	}
+	{
+		struct sockaddr_in bound;
+		_hs_socklen_t bound_len = (_hs_socklen_t)sizeof(bound);
+		memset(&bound, 0, sizeof(bound));
+		if (getsockname(_HS_SOCK(lfd), (struct sockaddr *)&bound, &bound_len) != 0)
+		{
+			goto fail;
+		}
+		hs->port = (int)ntohs(bound.sin_port);
+	}
 	hs->listen_fd = lfd;
 	return hs;
 
@@ -1076,6 +1082,11 @@ void hs_destroy(hs_server_t *hs)
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
 #endif
+}
+
+int hs_port(const hs_server_t *hs)
+{
+	return hs->port;
 }
 
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)

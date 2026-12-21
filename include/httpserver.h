@@ -43,7 +43,7 @@
  * - 平台：Linux/macOS（POSIX socket）/ Windows（winsock2；hs_create 内自动 WSAStartup、hs_destroy 里
  *   WSACleanup；MSVC 链接 ws2_32.lib，CMake 在 WIN32 下 target_link_libraries(cbase PUBLIC ws2_32)）。
  *   hs_create 按 bind_ip 绑定 IPv4 地址（NULL/""/"0.0.0.0" 表示 INADDR_ANY），POSIX 下启用
- *   SO_REUSEADDR，listen backlog 64。
+ *   SO_REUSEADDR，listen backlog 64；port 传 0 时由系统分配空闲端口，可用 hs_port() 查询实际端口。
  */
 #ifndef HTTPSERVER_H
 #define HTTPSERVER_H
@@ -99,12 +99,22 @@ typedef void (*hs_handler_fn)(hs_conn_t *c, const hs_request_t *req, void *user)
  * @brief 创建并监听 HTTP 服务器（内部 socket+bind+listen）
  * @param bind_ip 绑定的 IPv4 地址字符串（点分十进制，如 "127.0.0.1" / "192.168.0.10"）；
  *                NULL、"" 或 "0.0.0.0" 表示绑定 INADDR_ANY；非法 IPv4 字符串返回 NULL
- * @param port 监听端口 1..65535；<=0 时用 9000
- * @return 成功返回服务器句柄；IPv4 非法、socket/bind/listen 失败或 port>65535 返回 NULL
+ * @param port 监听端口 1..65535；0 表示由系统分配一个空闲端口（可用 hs_port() 查询实际端口）；
+ *             <0 或 >65535 返回 NULL
+ * @return 成功返回服务器句柄；IPv4 非法、socket/bind/listen/getsockname 失败或 port 非法返回 NULL
  * @note 仅支持 IPv4；POSIX 下启用 SO_REUSEADDR、backlog 64；Windows 自动 WSAStartup（失败返回 NULL）。
  *       bind_ip 只在调用期间使用，返回后调用方可释放/修改原字符串。非线程安全。
  */
 hs_server_t *hs_create(const char *bind_ip, int port);
+
+/**
+ * @brief 获取服务器实际监听端口
+ * @param hs 服务器句柄（不得为 NULL，未设防）
+ * @return 实际监听端口（1..65535）
+ * @note hs_create 传 0 时返回系统分配的空闲端口；显式端口时返回同一端口。创建后端口不再变化，
+ *       只能在 hs_create() 成功后、hs_destroy() 之前调用。
+ */
+int hs_port(const hs_server_t *hs);
 
 /**
  * @brief 关闭监听并释放服务器全部内部资源
