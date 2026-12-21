@@ -214,7 +214,7 @@ MAPS
 单线程、阻塞串行的极简 HTTP/1.1 接入层：零线程、零第三方依赖，只用 libc + 平台 socket（POSIX / winsock2）。不依赖 cogo；但先调用 `cogo_netio_install()` 再 `hs_create()`，并把 `hs_run()` 放到协程里运行时，阻塞等待被 cogo netio hook 挂起，同一份代码即协程异步。
 
 - 单请求语义：每连接只处理一个请求，响应固定 `Connection: close`；请求头（含结尾 `\r\n\r\n`）≤ 4096 字节、body ≤ 4096 字节；只识别 `Content-Length`，不支持 keep-alive / chunked / pipeline / `Expect: 100-continue`。
-- 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler（先注册先命中；method 为 NULL 或 `"*"` 表示任意方法；path 末尾单独 `*` 表示前缀匹配）→ close。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
+- 流程：accept → 解析请求 → 中间件链（按注册顺序，返回非 0 拦截）→ 路由 handler（先注册先命中；method 为 NULL 或 `"*"` 表示任意方法；path 末尾单独 `*` 表示前缀匹配）→ close。路由表基于 cbase `map`：精确路径用 `map` 按 path 哈希直查，同路径多条路由按注册顺序串链表、取首个方法匹配；末尾 `*` 的前缀路由存独立前缀 `map`，前缀命中与精确命中按注册序号取小者，保持「先注册先命中」。解析失败自动回 400（body `bad request\n`），路由不命中自动回 404（body `not found\n`）。
 - 响应：`hs_respond` / `hs_respond_json` 一次性响应，或 `hs_send_head` + 0..N 次 `hs_send` 分段响应（二选一）；`hs_takeover` 交出 socket 所有权（WebSocket 升级等），可带出库已预读的 pending 字节。
 - 上限与生命周期：每服务器最多 64 条路由、16 个中间件；注册的 method/path 由库拷贝；路由/中间件须在 `hs_run()` 前注册完；`hs_run` 用 `poll`（POSIX）/ `WSAPoll`（Windows）约 100ms 超时轮询 + 非阻塞 accept 检查 `*exitflag`；单线程串行、无读超时，慢客户端会阻塞后续连接。
 - 不设防：除头文件注明可为 NULL 的参数外，句柄/指针传 NULL 会崩溃。`hs_create(bind_ip, port)` 按 IPv4 点分十进制绑定（NULL/`""`/`"0.0.0.0"` 为 INADDR_ANY，非法 IPv4 返回 NULL），`port<=0` 用 9000。

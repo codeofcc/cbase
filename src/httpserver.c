@@ -21,6 +21,7 @@
 #endif
 
 #include "httpserver.h"
+#include "map.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -71,10 +72,13 @@ typedef socklen_t _hs_socklen_t;
 typedef struct _hs_route
 {
 	char *method; /* NULL = 任意方法 */
-	char *path;   /* 末尾单独 '*' = 前缀匹配 */
 	hs_handler_fn fn;
 	void *user;
+	size_t order;             /* 注册序号：精确路径与 * 前缀同时命中时取序号小者 */
+	struct _hs_route *next;   /* 同一路径/前缀下的多条路由，按注册顺序 */
 } _hs_route_t;
+
+typedef map(const char *, _hs_route_t *) _hs_route_map_t;
 
 typedef struct _hs_midware
 {
@@ -98,7 +102,8 @@ struct hs_server
 {
 	intptr_t listen_fd;
 	int port;
-	_hs_route_t routes[_HS_MAX_HANDLERS];
+	_hs_route_map_t *exact_routes;  /* key=完全路径，value=该路径路由链表头 */
+	_hs_route_map_t *prefix_routes; /* key=去掉末尾 '*' 的前缀，value=该前缀路由链表头 */
 	int route_count;
 	_hs_midware_t midwares[_HS_MAX_MIDWARES];
 	int midware_count;
@@ -757,18 +762,83 @@ static int _hs_is_prefix_path(const char *path, size_t *prefix_len)
 	return 0;
 }
 
-static int _hs_route_match(const _hs_route_t *r, const char *method, const char *path)
+static int _hs_method_match(const _hs_route_t *r, const char *method)
 {
-	size_t prefix_len;
-	if (r->method && strcmp(r->method, method) != 0)
+	return r->method == NULL || strcmp(r->method, method) == 0;
+}
+
+static _hs_route_t *_hs_find_route(hs_server_t *hs, const char *method, const char *path)
+{
+	_hs_route_t *best = NULL;
+	_hs_route_t *r;
+	_hs_route_t *head = NULL;
+	size_t i;
+
+	/* 精确路径：map 直接查 key=path；同 path 的链表按注册顺序，首个方法匹配即该路径最早路由 */
+	if (map_try_get(hs->exact_routes, path, &head))
 	{
-		return 0;
+		for (r = head; r != NULL; r = r->next)
+		{
+			if (_hs_method_match(r, method))
+			{
+				best = r;
+				break;
+			}
+		}
 	}
-	if (_hs_is_prefix_path(r->path, &prefix_len))
+	/* 前缀路由：遍历前缀 map 的槽，命中同一前缀的链表中首个方法匹配路由；与精确命中比注册序号 */
+	for (i = 0; i < cap(hs->prefix_routes); i++)
 	{
-		return strncmp(r->path, path, prefix_len) == 0;
+		const char *prefix;
+		size_t prefix_len;
+		if (!map_is_entry(hs->prefix_routes[i]))
+		{
+			continue;
+		}
+		prefix = hs->prefix_routes[i].key;
+		prefix_len = strlen(prefix);
+		head = hs->prefix_routes[i].value;
+		for (r = head; r != NULL; r = r->next)
+		{
+			if (!_hs_method_match(r, method))
+			{
+				continue;
+			}
+			if (strncmp(prefix, path, prefix_len) == 0)
+			{
+				if (best == NULL || r->order < best->order)
+				{
+					best = r;
+				}
+				break;
+			}
+		}
 	}
-	return strcmp(r->path, path) == 0;
+	return best;
+}
+
+static void _hs_free_route_map(_hs_route_map_t *map)
+{
+	size_t i;
+	if (map == NULL)
+	{
+		return;
+	}
+	for (i = 0; i < cap(map); i++)
+	{
+		if (map_is_entry(map[i]))
+		{
+			_hs_route_t *r = map[i].value;
+			while (r != NULL)
+			{
+				_hs_route_t *next = r->next;
+				free(r->method);
+				free(r);
+				r = next;
+			}
+		}
+	}
+	map_unmake(map);
 }
 
 static int _hs_parse_ipv4(const char *s, struct in_addr *out)
@@ -869,6 +939,12 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	}
 	hs->listen_fd = -1;
 	hs->port = port;
+	hs->exact_routes = (_hs_route_map_t *)map_make(const char *, _hs_route_t *);
+	hs->prefix_routes = (_hs_route_map_t *)map_make(const char *, _hs_route_t *);
+	if (!hs->exact_routes || !hs->prefix_routes)
+	{
+		goto fail;
+	}
 
 #if defined(_WIN32) || defined(_WIN64)
 	{
@@ -917,6 +993,8 @@ fail:
 	{
 		_HS_CLOSE(lfd);
 	}
+	_hs_free_route_map(hs->exact_routes);
+	_hs_free_route_map(hs->prefix_routes);
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -926,17 +1004,13 @@ fail:
 
 void hs_destroy(hs_server_t *hs)
 {
-	int i;
 	if (hs->listen_fd >= 0)
 	{
 		_HS_CLOSE(hs->listen_fd);
 		hs->listen_fd = -1;
 	}
-	for (i = 0; i < hs->route_count; i++)
-	{
-		free(hs->routes[i].method);
-		free(hs->routes[i].path);
-	}
+	_hs_free_route_map(hs->exact_routes);
+	_hs_free_route_map(hs->prefix_routes);
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -945,33 +1019,85 @@ void hs_destroy(hs_server_t *hs)
 
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
 {
-	char *path_copy;
-	char *method_copy = NULL;
+	_hs_route_map_t *map;
 	_hs_route_t *r;
+	_hs_route_t *head = NULL;
+	_hs_route_t *tail;
+	char *method_copy = NULL;
+	char *prefix_key = NULL;
+	const char *key;
+	size_t prefix_len;
+	int is_prefix;
 
 	if (hs->route_count >= _HS_MAX_HANDLERS)
 	{
 		return -1;
 	}
-	path_copy = _hs_strdup(path);
-	if (!path_copy)
+	is_prefix = _hs_is_prefix_path(path, &prefix_len);
+	if (is_prefix)
 	{
-		return -1;
+		prefix_key = (char *)malloc(prefix_len + 1);
+		if (!prefix_key)
+		{
+			return -1;
+		}
+		memcpy(prefix_key, path, prefix_len);
+		prefix_key[prefix_len] = '\0';
+		key = prefix_key;
+		map = hs->prefix_routes;
+	}
+	else
+	{
+		key = path;
+		map = hs->exact_routes;
 	}
 	if (method != NULL && strcmp(method, "*") != 0)
 	{
 		method_copy = _hs_strdup(method);
 		if (!method_copy)
 		{
-			free(path_copy);
+			free(prefix_key);
 			return -1;
 		}
 	}
-	r = &hs->routes[hs->route_count];
+	r = (_hs_route_t *)calloc(1, sizeof(*r));
+	if (!r)
+	{
+		free(method_copy);
+		free(prefix_key);
+		return -1;
+	}
 	r->method = method_copy;
-	r->path = path_copy;
 	r->fn = fn;
 	r->user = user;
+	r->order = (size_t)hs->route_count;
+	(void)map_try_get(map, key, &head);
+	if (head != NULL)
+	{
+		tail = head;
+		while (tail->next != NULL)
+		{
+			tail = tail->next;
+		}
+		tail->next = r;
+	}
+	else if (map_add(map, key, r) == 0)
+	{
+		free(r->method);
+		free(r);
+		free(prefix_key);
+		return -1;
+	}
+	/* map_add 内部可能 resize，map 变量已被宏更新，必须写回服务器字段 */
+	if (is_prefix)
+	{
+		hs->prefix_routes = map;
+	}
+	else
+	{
+		hs->exact_routes = map;
+	}
+	free(prefix_key);
 	hs->route_count++;
 	return 0;
 }
@@ -1022,11 +1148,11 @@ static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
 			return;
 		}
 	}
-	for (i = 0; i < hs->route_count; i++)
 	{
-		if (_hs_route_match(&hs->routes[i], req.method, req.path))
+		_hs_route_t *route = _hs_find_route(hs, req.method, req.path);
+		if (route != NULL)
 		{
-			hs->routes[i].fn(c, &req, hs->routes[i].user);
+			route->fn(c, &req, route->user);
 			_hs_close_conn_if_needed(c);
 			return;
 		}
