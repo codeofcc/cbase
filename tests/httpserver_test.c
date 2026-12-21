@@ -1,14 +1,15 @@
 /***********************************************************************************************************************
  * Copyright (C): 2025-2026, codeofcc. All rights reserved.
  * @file : httpserver_test.c
- * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/上限/exitflag 退出）
+ * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/动态缓冲/流式/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.1.0
+ * @version : 1.2.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
- * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/64 连接上限/退出排空测试
+ * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/退出排空测试
+ * - 2026.12.21 去掉 4096 上限与 64 连接上限：增加大请求/大 header/chunked 请求/SSE 流式响应/大 pending 测试
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -183,6 +184,92 @@ static int body_equals(const char *resp, int len, const char *body, int body_len
 	return memcmp(resp + off, body, (size_t)body_len) == 0;
 }
 
+/* 解码简单 chunked 响应体（验证 0\r\n\r\n 收尾且无多余字节）；返回解码长度，-1 失败 */
+static int chunked_body_decode(const char *resp, int len, char *out, size_t out_cap)
+{
+	int off = find_header_end(resp, len);
+	const char *p;
+	const char *end;
+	size_t out_len = 0;
+	if (off < 0)
+	{
+		return -1;
+	}
+	p = resp + off;
+	end = resp + len;
+	for (;;)
+	{
+		const char *crlf = strstr(p, "\r\n");
+		const char *q;
+		size_t sz = 0;
+		int digits = 0;
+		if (!crlf || crlf >= end)
+		{
+			return -1;
+		}
+		for (q = p; q < crlf; q++)
+		{
+			char ch = *q;
+			size_t d;
+			if (ch == ';')
+			{
+				break;
+			}
+			if (ch >= '0' && ch <= '9')
+			{
+				d = (size_t)(ch - '0');
+			}
+			else if (ch >= 'a' && ch <= 'f')
+			{
+				d = (size_t)(ch - 'a' + 10);
+			}
+			else if (ch >= 'A' && ch <= 'F')
+			{
+				d = (size_t)(ch - 'A' + 10);
+			}
+			else
+			{
+				return -1;
+			}
+			if (sz > ((size_t)-1 - d) / 16)
+			{
+				return -1;
+			}
+			sz = sz * 16 + d;
+			digits++;
+		}
+		if (digits == 0)
+		{
+			return -1;
+		}
+		p = crlf + 2;
+		if (sz == 0)
+		{
+			if ((size_t)(end - p) != 2 || p[0] != '\r' || p[1] != '\n')
+			{
+				return -1;
+			}
+			return out_len <= out_cap ? (int)out_len : -1;
+		}
+		if ((size_t)(end - p) < sz + 2)
+		{
+			return -1;
+		}
+		if (out_len + sz > out_cap)
+		{
+			return -1;
+		}
+		memcpy(out + out_len, p, sz);
+		out_len += sz;
+		p += sz;
+		if (p[0] != '\r' || p[1] != '\n')
+		{
+			return -1;
+		}
+		p += 2;
+	}
+}
+
 /* ---- 服务器线程 ---- */
 typedef struct
 {
@@ -226,8 +313,8 @@ static int g_spawn_queue_mode = 0;
 static int g_spawn_fail_next = 0;
 static int g_spawn_calls = 0;
 static int g_spawn_queue_n = 0;
-static hs_task_fn g_spawn_queue_fn[64];
-static void *g_spawn_queue_arg[64];
+static hs_task_fn g_spawn_queue_fn[128];
+static void *g_spawn_queue_arg[128];
 
 static TINT test_spawn_worker(void *arg)
 {
@@ -256,7 +343,7 @@ static int test_spawn(hs_task_fn fn, void *arg, void *user)
 	}
 	else if (g_spawn_queue_mode)
 	{
-		if (g_spawn_queue_n < 64)
+		if (g_spawn_queue_n < 128)
 		{
 			g_spawn_queue_fn[g_spawn_queue_n] = fn;
 			g_spawn_queue_arg[g_spawn_queue_n] = arg;
@@ -354,31 +441,6 @@ static intptr_t test_connect_raw(int port)
 		return -1;
 	}
 	return fd;
-}
-
-static int test_wait_peer_closed(intptr_t fd, int timeout_ms)
-{
-	fd_set rfds;
-	struct timeval tv;
-	int r;
-	char b;
-	int n;
-
-	FD_ZERO(&rfds);
-	FD_SET(TEST_SOCK(fd), &rfds);
-	tv.tv_sec = timeout_ms / 1000;
-	tv.tv_usec = (timeout_ms % 1000) * 1000;
-#if defined(_WIN32) || defined(_WIN64)
-	r = select(0, &rfds, NULL, NULL, &tv);
-#else
-	r = select((int)TEST_SOCK(fd) + 1, &rfds, NULL, NULL, &tv);
-#endif
-	if (r <= 0)
-	{
-		return 0;
-	}
-	n = (int)recv(TEST_SOCK(fd), &b, 1, 0);
-	return n <= 0;
 }
 
 /* ---- 路由/响应回调 ---- */
@@ -523,6 +585,47 @@ static void on_ext(hs_conn_t *c, const hs_request_t *req, void *user)
 }
 
 /* ---- 参数/上限测试回调用 ---- */
+static int g_chunkinfo_ok = 0;
+
+static void on_chunkinfo(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)user;
+	g_chunkinfo_ok = req->body_len == 9 && memcmp(req->body, "Wikipedia", 9) == 0 &&
+		req->raw[req->head_len + req->body_len] == '\0' &&
+		strncmp(req->raw, "POST /chunkinfo HTTP/1.1", 24) == 0;
+	hs_respond(c, 200, "text/plain", "ok", 2);
+}
+
+static int g_sse_before_head = 0;
+static int g_sse_head_rc = 0;
+static int g_sse_empty_rc = 0;
+static int g_sse_second_head = 0;
+static int g_sse_respond_after = 0;
+static int g_sse_send1 = 0;
+static int g_sse_send2 = 0;
+static int g_sse_end_rc = 0;
+static int g_sse_after_end = 0;
+static int g_sse_end_again = 0;
+
+static void on_sse(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)user;
+	(void)req;
+	g_sse_before_head = hs_send(c, "x", 1);
+	g_sse_head_rc = hs_send_head_chunked(c, 200, "text/event-stream");
+	g_sse_second_head = hs_send_head(c, 200, "text/plain", 0);
+	g_sse_respond_after = hs_respond(c, 200, "text/plain", "x", 1);
+	g_sse_empty_rc = hs_send(c, "", 0);
+	if (g_sse_head_rc == 0)
+	{
+		g_sse_send1 = hs_send(c, "data: one\n\n", 11);
+		g_sse_send2 = hs_send(c, "data: two\n\n", 11);
+		g_sse_end_rc = hs_send_end(c);
+		g_sse_after_end = hs_send(c, "x", 1);
+		g_sse_end_again = hs_send_end(c);
+	}
+}
+
 static void on_dummy(hs_conn_t *c, const hs_request_t *req, void *user)
 {
 	(void)user;
@@ -538,7 +641,7 @@ static int mw_dummy(hs_conn_t *c, const hs_request_t *req, void *user)
 	return 0;
 }
 
-/* ---- 1. 创建参数与注册上限 ---- */
+/* ---- 1. 创建参数与注册扩容 ---- */
 static void test_create_and_limits(void)
 {
 	hs_server_t *hs;
@@ -600,25 +703,25 @@ static void test_create_and_limits(void)
 		return;
 	}
 	ok = 1;
-	for (i = 0; i < 64; i++)
+	for (i = 0; i < 128; i++)
 	{
-		if (hs_add_handler(hs, "GET", "/cap", on_dummy, NULL) != 0)
+		char path[32];
+		snprintf(path, sizeof(path), "/cap%d", i);
+		if (hs_add_handler(hs, "GET", path, on_dummy, NULL) != 0)
 		{
 			ok = 0;
 		}
 	}
-	CHECK(ok, "64 routes accepted");
-	CHECK(hs_add_handler(hs, "GET", "/cap", on_dummy, NULL) == -1, "65th route rejected");
+	CHECK(ok, "128 routes accepted (no fixed route cap)");
 	ok = 1;
-	for (i = 0; i < 16; i++)
+	for (i = 0; i < 32; i++)
 	{
 		if (hs_add_midware(hs, mw_dummy, NULL) != 0)
 		{
 			ok = 0;
 		}
 	}
-	CHECK(ok, "16 middleware accepted");
-	CHECK(hs_add_midware(hs, mw_dummy, NULL) == -1, "17th middleware rejected");
+	CHECK(ok, "32 middleware accepted (no fixed middleware cap)");
 	hs_destroy(hs);
 }
 
@@ -898,7 +1001,6 @@ static void test_bad_requests(void)
 	srv_ctx_t ctx;
 	Thread th;
 	int port;
-	int i;
 
 	hs = hs_create("127.0.0.1", 0);
 	CHECK(hs != NULL, "hs_create(bad)");
@@ -945,28 +1047,27 @@ static void test_bad_requests(void)
 		expect_bad(port, req, strlen(req), "negative Content-Length rejected");
 	}
 	{
-		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nContent-Length: 4097\r\n\r\n";
-		expect_bad(port, req, strlen(req), "body > 4096 rejected");
+		static const char req[] = "GET /ok HTTP/1.1\r\nHost: t\r\nContent-Length: 999999999999999999999999999999\r\n\r\n";
+		expect_bad(port, req, strlen(req), "Content-Length overflow rejected");
 	}
 	{
-		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n";
-		expect_bad(port, req, strlen(req), "Transfer-Encoding rejected");
+		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: gzip\r\n\r\n";
+		expect_bad(port, req, strlen(req), "unsupported Transfer-Encoding rejected");
+	}
+	{
+		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n";
+		expect_bad(port, req, strlen(req), "Content-Length + Transfer-Encoding rejected");
+	}
+	{
+		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n";
+		expect_bad(port, req, strlen(req), "malformed chunk size rejected");
 	}
 	{
 		static const char req[] = "POST /ok HTTP/1.1\r\nHost: t\r\nExpect: 100-continue\r\nContent-Length: 0\r\n\r\n";
 		expect_bad(port, req, strlen(req), "Expect 100-continue rejected");
 	}
 	{
-		/* 头正好 4096 字节但没有结尾空行 -> 超限/畸形 */
-		char big[4096];
-		const char *prefix = "GET /ok HTTP/1.1\r\n";
-		size_t plen = strlen(prefix);
-		memset(big, 'A', sizeof(big));
-		memcpy(big, prefix, plen);
-		expect_bad(port, big, sizeof(big), "4096-byte header without terminator rejected");
-	}
-	{
-		/* 合法 4096 字节头（含 \r\n\r\n）应正常 200：用长 header 填满上限 */
+		/* 合法 4096 字节头（含 \r\n\r\n）仍应正常 200 */
 		char req[4096 + 64];
 		const char *p1 = "GET /ok HTTP/1.1\r\nHost: t\r\nX-Fill: ";
 		size_t l1 = strlen(p1);
@@ -983,9 +1084,169 @@ static void test_bad_requests(void)
 			CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL && body_equals(resp, n, "ok", 2), "exact 4096-byte header accepted");
 		}
 	}
-	CHECK(g_ok_hits == 1, "bad requests never reach handler; only exact-limit request does");
-	(void)i;
+	{
+		/* 超过 4096 的请求头（动态 array）应正常 200 */
+		char req[12000 + 64];
+		const char *p1 = "GET /ok HTTP/1.1\r\nHost: t\r\nX-Fill: ";
+		size_t l1 = strlen(p1);
+		size_t fill_len;
+		int rl;
+		memcpy(req, p1, l1);
+		fill_len = 12000 - l1 - 4;
+		memset(req + l1, 'c', fill_len);
+		memcpy(req + l1 + fill_len, "\r\n\r\n", 4);
+		rl = (int)(l1 + fill_len + 4);
+		{
+			char resp[1024];
+			int n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+			CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL && body_equals(resp, n, "ok", 2), "12000-byte header accepted (dynamic)");
+		}
+	}
+	CHECK(g_ok_hits == 2, "bad requests never reach handler; only valid headers do");
 
+	srv_stop(&ctx, &th);
+	hs_destroy(hs);
+}
+
+/* ---- 4b. 动态缓冲 / 大 POST / chunked 请求 / SSE 流式响应 ---- */
+static void test_large_chunked_stream(void)
+{
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread th;
+	int port;
+	int n;
+	const size_t big_len = 100000;
+	char *body = NULL;
+	char *req = NULL;
+	char *resp = NULL;
+	char *wire = NULL;
+	size_t wlen = 0;
+
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "hs_create(large/chunked)");
+	if (!hs)
+	{
+		return;
+	}
+	port = hs_port(hs);
+	CHECK(port > 0, "large server port");
+	CHECK(hs_add_handler(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo(large)");
+	CHECK(hs_add_handler(hs, "POST", "/chunkinfo", on_chunkinfo, NULL) == 0, "add /chunkinfo");
+	CHECK(hs_add_handler(hs, "GET", "/sse", on_sse, NULL) == 0, "add /sse");
+	srv_start(&ctx, &th, hs);
+
+	body = (char *)malloc(big_len);
+	req = (char *)malloc(big_len + 512);
+	resp = (char *)malloc(big_len + 4096);
+	wire = (char *)malloc(big_len + 4096);
+	CHECK(body != NULL && req != NULL && resp != NULL && wire != NULL, "alloc big test buffers");
+	if (!body || !req || !resp || !wire)
+	{
+		goto cleanup;
+	}
+	{
+		size_t i;
+		for (i = 0; i < big_len; i++)
+		{
+			body[i] = (char)('a' + (i % 26));
+		}
+	}
+
+	/* 1) 100000 字节 Content-Length POST（原来 4096 上限过不去） */
+	{
+		size_t hlen = (size_t)snprintf(req, big_len + 512, "POST /echo HTTP/1.1\r\nHost: t\r\nContent-Length: %zu\r\n\r\n", big_len);
+		memcpy(req + hlen, body, big_len);
+		n = http_request(port, req, hlen + big_len, resp, big_len + 4096);
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL, "large POST status 200");
+		{
+			int off = find_header_end(resp, n);
+			CHECK(off > 0 && (size_t)(n - off) == big_len && memcmp(resp + off, body, big_len) == 0, "100000-byte POST body echoed");
+		}
+	}
+
+	/* 2) 小 chunked 请求 + chunk extension + trailer；检查 req->body/raw 归一化 */
+	g_chunkinfo_ok = 0;
+	{
+		static const char creq[] =
+			"POST /chunkinfo HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n"
+			"4;ext=1\r\nWiki\r\n5\r\npedia\r\n0\r\nX-Trailer: ok\r\n\r\n";
+		n = http_request(port, creq, sizeof(creq) - 1, resp, big_len + 4096);
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL && body_equals(resp, n, "ok", 2), "small chunked request accepted");
+		CHECK(g_chunkinfo_ok, "chunked req body decoded + raw normalized");
+	}
+
+	/* 3) 大 chunked 请求（100000 字节，分 7000 字节 chunk） */
+	{
+		size_t off = 0;
+		int sn;
+		sn = snprintf(wire + wlen, big_len + 4096 - wlen, "POST /echo HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n");
+		CHECK(sn > 0, "build large chunked header");
+		wlen += (size_t)sn;
+		while (off < big_len)
+		{
+			size_t clen = big_len - off;
+			if (clen > 7000)
+			{
+				clen = 7000;
+			}
+			sn = snprintf(wire + wlen, big_len + 4096 - wlen, "%zx\r\n", clen);
+			CHECK(sn > 0, "build chunk size line");
+			wlen += (size_t)sn;
+			memcpy(wire + wlen, body + off, clen);
+			wlen += clen;
+			memcpy(wire + wlen, "\r\n", 2);
+			wlen += 2;
+			off += clen;
+		}
+		sn = snprintf(wire + wlen, big_len + 4096 - wlen, "0\r\nX-End: yes\r\n\r\n");
+		CHECK(sn > 0, "build chunked terminator");
+		wlen += (size_t)sn;
+		n = http_request(port, wire, wlen, resp, big_len + 4096);
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL, "large chunked POST status 200");
+		{
+			int off2 = find_header_end(resp, n);
+			CHECK(off2 > 0 && (size_t)(n - off2) == big_len && memcmp(resp + off2, body, big_len) == 0, "100000-byte chunked POST body echoed");
+		}
+	}
+
+	/* 4) SSE 形态的 chunked 流式响应 */
+	g_sse_before_head = 0;
+	g_sse_head_rc = 0;
+	g_sse_empty_rc = 0;
+	g_sse_second_head = 0;
+	g_sse_respond_after = 0;
+	g_sse_send1 = 0;
+	g_sse_send2 = 0;
+	g_sse_end_rc = 0;
+	g_sse_after_end = 0;
+	g_sse_end_again = 0;
+	n = http_get(port, "/sse", resp, big_len + 4096);
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL, "SSE status 200");
+	CHECK(strstr(resp, "Content-Type: text/event-stream\r\n") != NULL, "SSE content-type");
+	CHECK(strstr(resp, "Transfer-Encoding: chunked\r\n") != NULL, "SSE chunked header");
+	CHECK(strstr(resp, "Connection: keep-alive\r\n") != NULL, "SSE keep-alive header");
+	CHECK(strstr(resp, "Content-Length:") == NULL, "SSE no Content-Length");
+	{
+		char sse[64];
+		int m = chunked_body_decode(resp, n, sse, sizeof(sse));
+		CHECK(m == 22 && memcmp(sse, "data: one\n\ndata: two\n\n", 22) == 0, "SSE chunked body decoded");
+	}
+	CHECK(g_sse_before_head == -1, "hs_send before head fails");
+	CHECK(g_sse_head_rc == 0, "hs_send_head_chunked succeeds");
+	CHECK(g_sse_empty_rc == 0, "empty hs_send in chunked mode no-op ok");
+	CHECK(g_sse_second_head == -1, "second head after chunked fails");
+	CHECK(g_sse_respond_after == -1, "hs_respond after chunked head fails");
+	CHECK(g_sse_send1 == 0 && g_sse_send2 == 0, "chunked hs_send succeeds");
+	CHECK(g_sse_end_rc == 0, "hs_send_end succeeds");
+	CHECK(g_sse_after_end == -1, "hs_send after hs_send_end fails");
+	CHECK(g_sse_end_again == -1, "second hs_send_end fails");
+
+cleanup:
+	free(body);
+	free(req);
+	free(resp);
+	free(wire);
 	srv_stop(&ctx, &th);
 	hs_destroy(hs);
 }
@@ -996,7 +1257,7 @@ static int g_take_resp_after = 0;
 static int g_take_send_after = 0;
 static int g_take_again = 0;
 static size_t g_take_pending_len = 0;
-static unsigned char g_take_pending[4096];
+static unsigned char g_take_pending[10000];
 
 static void on_takeover(hs_conn_t *c, const hs_request_t *req, void *user)
 {
@@ -1031,7 +1292,7 @@ static void test_takeover(void)
 	srv_ctx_t ctx;
 	Thread th;
 	char resp[2048];
-	char req[4096];
+	char req[20000];
 	int port;
 	int n;
 	int extra_len = 3000;
@@ -1059,6 +1320,19 @@ static void test_takeover(void)
 	CHECK(g_take_again == -1, "second takeover fails");
 	CHECK(g_take_pending_len == (size_t)extra_len, "pending captures pre-read extra bytes");
 	CHECK(g_take_pending_len <= sizeof(g_take_pending) && memcmp(g_take_pending, req + head_len, (size_t)extra_len) == 0, "pending bytes match extra payload");
+
+	/* takeover 请求头 > 4096 也应通过（动态请求缓冲） */
+	{
+		size_t fill_len = 5000;
+		size_t l1 = (size_t)snprintf(req, sizeof(req), "GET /take HTTP/1.1\r\nHost: t\r\nX-Fill: ");
+		memset(req + l1, 'H', fill_len);
+		memcpy(req + l1 + fill_len, "\r\n\r\n", 4);
+		head_len = l1 + fill_len + 4;
+		CHECK(head_len > 4096, "takeover request header > 4096");
+		n = http_request(port, req, head_len, resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 101 Switching Protocols\r\n") != NULL, "takeover with >4096 header works");
+		CHECK(g_take_pending_len == 0, "no pending bytes on large-header takeover");
+	}
 
 	srv_stop(&ctx, &th);
 	hs_destroy(hs);
@@ -1287,18 +1561,19 @@ static void test_spawn_drain(void)
 	hs_destroy(hs);
 }
 
-static void test_spawn_cap(void)
+static void test_spawn_no_cap(void)
 {
 	hs_server_t *hs;
 	srv_ctx_t ctx;
 	Thread srv_th;
-	intptr_t clients[65];
+	intptr_t clients[70];
 	int connected = 0;
 	int i;
 	int n = 0;
 	int calls = 0;
-	hs_task_fn fns[64];
-	void *args[64];
+	int target = 70;
+	hs_task_fn fns[128];
+	void *args[128];
 	int port;
 
 	spawn_reset();
@@ -1306,7 +1581,7 @@ static void test_spawn_cap(void)
 	g_spawn_queue_mode = 1;
 	mutex_unlock(&g_spawn_mtx);
 	hs = hs_create("127.0.0.1", 0);
-	CHECK(hs != NULL, "hs_create(spawn cap)");
+	CHECK(hs != NULL, "hs_create(spawn burst)");
 	if (!hs)
 	{
 		spawn_reset();
@@ -1315,39 +1590,35 @@ static void test_spawn_cap(void)
 	port = hs_port(hs);
 	hs_set_spawn(hs, test_spawn, NULL);
 	srv_start(&ctx, &srv_th, hs);
-	for (i = 0; i < 65; i++)
+	for (i = 0; i < target; i++)
 	{
 		clients[i] = test_connect_raw(port);
 		if (clients[i] < 0)
 		{
-			CHECK(0, "raw connect for cap test");
+			CHECK(0, "raw connect for burst test");
 			break;
 		}
 		connected++;
 	}
-	for (i = 0; i < 300; i++)
+	for (i = 0; i < 500; i++)
 	{
 		mutex_lock(&g_spawn_mtx);
 		n = g_spawn_queue_n;
 		calls = g_spawn_calls;
 		mutex_unlock(&g_spawn_mtx);
-		if (calls >= 64 && n >= 64)
+		if (calls >= target && n >= target)
 		{
 			break;
 		}
 		thread_sleep(10);
 	}
-	if (connected == 65)
-	{
-		CHECK(test_wait_peer_closed(clients[64], 2000), "65th connection closed by cap");
-	}
 	mutex_lock(&g_spawn_mtx);
 	n = g_spawn_queue_n;
 	calls = g_spawn_calls;
 	mutex_unlock(&g_spawn_mtx);
-	CHECK(connected == 65, "65 raw clients connected");
-	CHECK(calls == 64, "spawn called exactly 64 times (cap)");
-	CHECK(n == 64, "64 connection tasks queued");
+	CHECK(connected == target, "70 raw clients connected");
+	CHECK(calls == target, "spawn called for all 70 connections (no 64 cap)");
+	CHECK(n == target, "70 connection tasks queued");
 	ctx.exitflag = 1;
 	for (i = 0; i < connected; i++)
 	{
@@ -1355,9 +1626,9 @@ static void test_spawn_cap(void)
 	}
 	mutex_lock(&g_spawn_mtx);
 	n = g_spawn_queue_n;
-	if (n > 64)
+	if (n > 128)
 	{
-		n = 64;
+		n = 128;
 	}
 	for (i = 0; i < n; i++)
 	{
@@ -1395,6 +1666,8 @@ int main(void)
 	test_middleware();
 	printf("httpserver_test: bad requests\n");
 	test_bad_requests();
+	printf("httpserver_test: large/chunked/stream\n");
+	test_large_chunked_stream();
 	printf("httpserver_test: takeover\n");
 	test_takeover();
 	printf("httpserver_test: exitflag\n");
@@ -1405,8 +1678,8 @@ int main(void)
 	test_spawn_fail();
 	printf("httpserver_test: spawn drain\n");
 	test_spawn_drain();
-	printf("httpserver_test: spawn cap\n");
-	test_spawn_cap();
+	printf("httpserver_test: spawn no cap\n");
+	test_spawn_no_cap();
 	mutex_destroy(&g_spawn_mtx);
 
 #if defined(_WIN32) || defined(_WIN64)

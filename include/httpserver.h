@@ -1,7 +1,7 @@
 /***********************************************************************************************************************
  * Copyright (C): 2025-2026, codeofcc. All rights reserved.
  * @file : httpserver.h
- * @brief : 极简 HTTP/1.1 接入服务器（单请求/连接，Connection: close）。
+ * @brief : 极简 HTTP/1.1 接入服务器（单请求/连接；支持动态请求缓冲、chunked 请求体与 chunked 流式响应）。
  *          设计约束：不依赖 cogo、不创建线程（零 pthread / CreateThread），只用 libc + 平台 socket。
  *          默认写法是阻塞串行：hs_run() 里 accept → 读请求 → 中间件 → 路由 handler → 响应 → close。
  *          可用 hs_set_spawn() 注册连接任务调度器（如 cogo_go 适配器）：accept 后把连接交给独立任务执行，
@@ -11,20 +11,26 @@
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
- * @version : 1.1.0
+ * @version : 1.2.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
  * - 2026.12.21 增加 hs_set_spawn 连接任务调度钩子（默认串行不变）
+ * - 2026.12.21 请求/body/pending 改为 cbase array 动态扩容（去掉 4096 上限）；支持 chunked 请求体；
+ *   新增 hs_send_head_chunked + hs_send_end 流式响应（SSE）；去掉路由 64 / 中间件 16 固定条数上限
  *
  * 协议与处理契约：
- * - 单请求语义：每连接只解析一个请求，响应固定 Connection: close；不支持 keep-alive / chunked /
- *   pipeline。请求行只接受 METHOD SP /target SP HTTP/1.1（origin-form，target 必须以 '/' 开头）。
- * - 请求上限固定：请求头（请求行+头，含结尾 \r\n\r\n）≤ 4096 字节，body ≤ 4096 字节。只识别
- *   Content-Length（头名大小写不敏感）；无 Content-Length 时 body_len=0；不支持
- *   Transfer-Encoding: chunked 与 Expect: 100-continue。畸形请求行/头、头超限、body 超限、非法或
- *   多个 Content-Length 等解析失败：库自动回 400 Bad Request（Content-Type: text/plain，
- *   body 为 "bad request\n"）并 close，不调用中间件和 handler。
+ * - 单请求语义：每连接只解析一个请求，处理完 handler 后 close（响应头一般带 Connection: close；
+ *   chunked 流式响应带 Connection: keep-alive 供 SSE 等长连接期间持续发送，handler 返回后连接仍会关闭）；
+ *   不支持 keep-alive 多请求 / pipeline。请求行只接受 METHOD SP /target SP HTTP/1.1（origin-form，target 必须以 '/' 开头）。
+ * - 请求体无固定字节上限（动态数组按需增长，只受内存限制）：请求头（含结尾 \r\n\r\n）与 body 均可超过
+ *   4096 字节。请求头可带 Content-Length，或 Transfer-Encoding: chunked（大小写不敏感，仅支持单个
+ *   chunked 值；chunk 数据解码后连续存入 req->body，chunk 扩展与 trailer 忽略；同时出现 Content-Length
+ *   与 Transfer-Encoding、或其它 Transfer-Encoding 值均视为 400）。不支持 Expect: 100-continue。
+ *   畸形请求行/头、非法或重复 Content-Length、畸形 chunked 等解析失败：库自动回 400 Bad Request
+ *   （Content-Type: text/plain，body 为 "bad request\n"）并 close，不调用中间件和 handler。
+ *   req->raw 是请求头 +（解码后的）body 的连续字节（chunked 时不含 chunk 帧与 trailer），
+ *   raw[head_len + body_len] 为 NUL；req->head_len 为请求头字节数。
  * - 连接流程：accept → 读取/解析请求 → 中间件链（按注册顺序）→ 路由 handler → close。
  *   路由按方法分 map：9 个常用方法（GET/HEAD/POST/PUT/DELETE/CONNECT/OPTIONS/TRACE/PATCH）用固定数组槽，
  *   其它方法（如 WebDAV 的 PROPFIND/MKCOL、自定义方法等）按 method 名动态放入扩展 map；method 为 NULL
@@ -41,12 +47,16 @@
  *   handler 中等待时不会挡住 accept 和其他连接。每个连接拥有独立 hs_conn_t；不同连接的回调可在阻塞点
  *   交错执行，宿主调度器有多个工作线程时可能真正并行，handler/中间件/user 共享数据须调用方自行同步。
  *   请求处理期间不检查 exitflag、不打断活跃连接；无读超时，慢客户端占用一个连接任务直到完成/断开；
- *   同时处理连接上限 64，超过上限的新连接直接 close。纯 CPU 长计算仍会占住宿主工作线程。
+ *   库不限制同时活跃连接数，宿主可在 spawn 回调返回非 0 施加背压（库 close 该连接）。
+ *   纯 CPU 长计算仍会占住宿主工作线程。
  * - 注册表：路由/中间件必须在 hs_run() 之前注册完（运行中只读、无锁；运行中再注册属未定义行为）。
- *   每服务器最多 64 条路由（按成功调用 hs_add_handler 次数计）、16 个中间件；method/path 在注册时由库
- *   拷贝保存（调用方字符串可释放）；路由按方法分 map：9 个常用方法用固定数组槽，其它方法名动态进扩展
- *   map，NULL/"*" 单独进任意方法 map；同一方法 map 内重复注册同一 path 由 map 覆盖（后注册生效）。
- *   表满或内存不足返回 -1。
+ *   路由/中间件数量无固定上限（map/array 动态扩容，只受内存限制）；method/path 在注册时由库拷贝保存
+ *   （调用方字符串可释放）；路由按方法分 map：9 个常用方法用固定数组槽，其它方法名动态进扩展 map，
+ *   NULL/"*" 单独进任意方法 map；同一方法 map 内重复注册同一 path 由 map 覆盖（后注册生效）。
+ *   内存不足返回 -1。
+ * - 响应：一次性 hs_respond / hs_respond_json；定长分段 hs_send_head + 0..N 次 hs_send；
+ *   chunked 流式 hs_send_head_chunked + 0..N 次 hs_send（每次一个 chunk）+ hs_send_end 收尾（SSE 等）。
+ *   三种响应方式互斥；成功调用 hs_takeover 后不能再发任何库响应。
  * - 内存/合法性：除明确注明可为 NULL 的参数外，句柄/指针参数不得为 NULL，未设防（传 NULL 会崩溃）。
  *   hs_request_t 内的字符串指针归库所有，只在当前中间件/handler 调用期间有效；需要保存请自行拷贝。
  * - 平台：Linux/macOS（POSIX socket）/ Windows（winsock2；hs_create 内自动 WSAStartup、hs_destroy 里
@@ -76,9 +86,9 @@ typedef struct hs_request
 	const char *method; ///< 请求方法原文（如 "GET" / "POST"；不转大写）
 	const char *path;   ///< 路径部分（不含 "?query"，以 '/' 开头；不做 URL 解码）
 	const char *query;  ///< '?' 之后原文；无 query 为空串 ""；不做 URL 解码
-	const char *body;   ///< 请求体（NUL 结尾，可为空串；可含内嵌 NUL，长度以 body_len 为准）
-	size_t body_len;    ///< 请求体字节数（来自 Content-Length；无则 0）
-	const char *raw;    ///< 原始请求字节（请求行起，头+body；NUL 结尾于 raw[head_len + body_len]）
+	const char *body;   ///< 请求体（NUL 结尾，可为空串；可含内嵌 NUL，长度以 body_len 为准；chunked 已解码）
+	size_t body_len;    ///< 请求体字节数（Content-Length 长度，或 chunked 解码后长度；无则 0）
+	const char *raw;    ///< 请求字节（请求行起，头+body；chunked 时为头+解码后 body；NUL 结尾于 raw[head_len + body_len]）
 	size_t head_len;    ///< 头部字节数（含结尾 \r\n\r\n）
 } hs_request_t;
 /* 说明：method/path/query/body/raw 都是 NUL 结尾字符串（body 可含内嵌 NUL），指针生命周期仅限当前回调。
@@ -162,7 +172,7 @@ void hs_destroy(hs_server_t *hs);
  *             可匹配 "/api/" 开头任意路径，包括 "/api/" 本身）
  * @param fn 处理函数（不得为 NULL，未设防）
  * @param user 透传给处理函数的用户指针（可为 NULL）
- * @return 0 成功；-1 表满或内存不足（每服务器最多 64 条路由）
+ * @return 0 成功（内存不足返回 -1；路由数量无固定上限，返回 -1 只在 map 分配/扩容失败时）
  * @note 每个方法一个 map：9 个常用方法（GET/POST/HEAD/PUT/DELETE/PATCH/OPTIONS/TRACE/CONNECT）用固定数组槽，
  *       其它 method 名动态建扩展 map；NULL/"*" 进任意方法 map。map 的 key=path 原文，value=handler；
  *       同一 method+path 重复注册由 map 覆盖，后注册生效。请求查找：先请求方法自己的 map（常用数组或扩展
@@ -177,7 +187,7 @@ int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_han
  * @param hs 服务器句柄
  * @param fn 中间件回调（不得为 NULL，未设防）
  * @param user 透传给中间件的用户指针（可为 NULL）
- * @return 0 成功；-1 表满或内存不足（每服务器最多 16 个中间件）
+ * @return 0 成功（内存不足返回 -1；中间件数量无固定上限，返回 -1 只在 array 扩容失败时）
  * @note 须在 hs_run() 之前调用；运行中只读无锁，运行中再注册属未定义行为。
  */
 int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
@@ -189,8 +199,9 @@ int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
  * @param user 透传给 spawn 的用户指针（可为 NULL）
  * @note 须在 hs_run() 之前调用；未调用时 hs_run() 保持单连接串行阻塞行为。多次调用以最后一次为准。
  *       spawn 返回 0 后，该连接在 fn(arg) 任务中执行完整流程，hs_run() 继续 accept 下一个连接。
- *       同时处理连接上限固定 64：达到上限时新连接立即 close，不调用 spawn；连接任务分配失败同样直接 close。
- *       exitflag 置位后 hs_run() 停止 accept，等待所有活跃连接任务结束（fn 返回）后才返回，期间不再接新连接。
+ *       库不限制同时活跃连接数；宿主可在 spawn 回调返回非 0 对新连接施加背压（库立即 close 该连接）；
+ *       连接任务分配失败同样直接 close。exitflag 置位后 hs_run() 停止 accept，等待所有活跃连接任务结束
+ *       （fn 返回）后才返回，期间不再接新连接。
  *       每个连接拥有独立 hs_conn_t；多连接回调可交错/并行执行，handler/中间件/user 共享数据须调用方同步；
  *       路由/中间件表仍须在 hs_run() 前注册完且运行中只读。cbase 自身不创建线程，执行环境由宿主提供。
  */
@@ -221,7 +232,8 @@ void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag);
  * @param body 响应体；len==0 时可为 NULL
  * @param len 响应体字节数
  * @return 0 成功，-1 失败（发送失败/已接管/本连接已进入响应状态）
- * @note 与 hs_send_head+hs_send 二选一；响应头固定 HTTP/1.1 与 Connection: close；body 原样发送。
+ * @note 与 hs_send_head+hs_send、hs_send_head_chunked+hs_send+hs_send_end 三选一；响应头固定 HTTP/1.1
+ *       与 Connection: close；body 原样发送。
  */
 int hs_respond(hs_conn_t *c, int status, const char *content_type, const void *body, size_t len);
 
@@ -237,18 +249,38 @@ int hs_respond_json(hs_conn_t *c, int status, const char *json);
  * @param content_length body 总字节数（必须与后续 hs_send 实际发送总长一致；库不校验，未设防）
  * @param content_type Content-Type 头；NULL → application/octet-stream
  * @return 0 成功，-1 失败（发送失败/已接管/本连接已进入响应状态）
- * @note 与 hs_respond 二选一；失败或总长不一致由调用方负责。
+ * @note 与 hs_respond、hs_send_head_chunked 三选一；失败或总长不一致由调用方负责。
+ *       无法预知长度（SSE 等流式响应）时改用 hs_send_head_chunked + hs_send + hs_send_end。
  */
 int hs_send_head(hs_conn_t *c, int status, const char *content_type, size_t content_length);
 
 /**
- * @brief 分段发送：发 body 片段（须在 hs_send_head 成功后调用）
+ * @brief 流式响应头：发 Transfer-Encoding: chunked 响应头（无 Content-Length，Connection: keep-alive）
+ * @param status HTTP 状态码
+ * @param content_type Content-Type 头；NULL → application/octet-stream（SSE 传 "text/event-stream"）
+ * @return 0 成功，-1 失败（发送失败/已接管/本连接已进入响应状态）
+ * @note 与 hs_respond、hs_send_head 三选一；之后每次 hs_send 发一个 HTTP chunk（自动加十六进制长度
+ *       前缀与 CRLF），结束时必须调用 hs_send_end 发送终止块 0\r\n\r\n。流式期间连接保持打开，
+ *       handler 返回后连接仍会 close（SSE handler 应在循环里持续 hs_send，客户端断开使 hs_send 返回 -1 后再返回）。
+ */
+int hs_send_head_chunked(hs_conn_t *c, int status, const char *content_type);
+
+/**
+ * @brief 分段发送：发 body 数据（定长模式发原始片段；chunked 流式模式每次调用发一个 chunk）
  * @param data 数据指针（len>0 时不得为 NULL，未设防）
- * @param len 本次发送字节数
- * @return 0 成功，-1 失败（发送失败/已接管/未发送响应头）
- * @note 库不校验累计长度是否等于 content_length。
+ * @param len 本次发送字节数（chunked 模式 len==0 直接返回 0，不发 chunk）
+ * @return 0 成功，-1 失败（发送失败/已接管/未发送响应头/响应已结束）
+ * @note 定长模式（hs_send_head）库不校验累计长度是否等于 content_length。
+ *       chunked 模式（hs_send_head_chunked）自动写 chunk 帧；hs_send_end 之后调用返回 -1。
  */
 int hs_send(hs_conn_t *c, const void *data, size_t len);
+
+/**
+ * @brief 结束 chunked 流式响应：发送终止块 0\r\n\r\n
+ * @return 0 成功，-1 失败（发送失败/已接管/未处于 chunked 响应/响应已结束）
+ * @note 仅与 hs_send_head_chunked 配套；成功后再调用 hs_send / hs_send_end 均返回 -1。
+ */
+int hs_send_end(hs_conn_t *c);
 
 /**
  * @brief 接管连接句柄（WS 升级等）：返回平台 socket 句柄，所有权归调用方，库不再 close/读写
@@ -258,7 +290,8 @@ int hs_send(hs_conn_t *c, const void *data, size_t len);
  * @return >=0 成功：POSIX 为 fd（按 int 使用），Windows 为 SOCKET（按 SOCKET 使用）；-1 失败
  * @note 只能在发出任何响应前调用；成功后 hs_respond/hs_send* 均返回 -1，库不关闭该 socket。
  *       Windows 用 closesocket((SOCKET)ret)，POSIX 用 close((int)ret)；失败判断 ret < 0。
- *       握手用请求头在 req->raw[0..req->head_len)，先自行拷走。
+ *       握手用请求头在 req->raw[0..req->head_len)，先自行拷走；请求头/连接预读字节均为动态缓冲，
+ *       不受 4096 字节限制（大小只受内存限制）。
  *       pending 指向库内连接缓冲，只在当前 handler 返回前有效；若 handler 返回后还要用剩余字节，
  *       必须在返回前拷走（无剩余时 pending 可为 NULL / pending_len=0）。
  */

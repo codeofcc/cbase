@@ -5,11 +5,13 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.1.0
+ * @version : 1.2.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
- * - 2026.12.21 增加 hs_set_spawn 连接任务调度（每连接独立状态 + 活跃连接上限/退出等待）
+ * - 2026.12.21 增加 hs_set_spawn 连接任务调度（每连接独立状态 + 活跃连接计数/退出等待）
+ * - 2026.12.21 请求/body/pending 改 cbase array 动态扩容（去 4096 上限）；支持 chunked 请求体；
+ *   新增 hs_send_head_chunked + hs_send_end 流式响应；去掉路由/中间件/活跃连接固定上限
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -60,19 +62,15 @@ typedef int _hs_socklen_t;
 typedef socklen_t _hs_socklen_t;
 #endif
 
-#define _HS_HEAD_MAX 4096
-#define _HS_BODY_MAX 4096
-#define _HS_RAW_CAP (_HS_HEAD_MAX + _HS_BODY_MAX + 1)
-#define _HS_PARSE_CAP (_HS_HEAD_MAX + 1)
-#define _HS_PENDING_CAP (_HS_HEAD_MAX + 1)
-#define _HS_MAX_HANDLERS 64
-#define _HS_MAX_MIDWARES 16
-#define _HS_MAX_CONNS 64
 #define _HS_COMMON_METHOD_COUNT 9
 #define _HS_ACCEPT_TIMEOUT_MS 100
 #define _HS_RESP_NONE 0
 #define _HS_RESP_HEAD 1
 #define _HS_RESP_FULL 2
+#define _HS_RESP_CHUNKED 3
+#define _HS_RESP_DONE 4
+/* 请求/响应 I/O 临时块大小（不是请求上限；缓冲用 cbase array 动态扩容） */
+#define _HS_IO_CHUNK 4096
 
 typedef struct _hs_handler
 {
@@ -100,10 +98,9 @@ struct hs_conn
 	int taken_over;
 	int resp_mode;
 	int head_sent;
-	size_t pending_len;
-	char raw[_HS_RAW_CAP];
-	char parse[_HS_PARSE_CAP];
-	char pending[_HS_PENDING_CAP];
+	char *raw;     /* cbase array：请求头 +（解码后）body */
+	char *parse;   /* cbase array：请求头解析副本（NUL 结尾） */
+	char *pending; /* cbase array：请求后预读字节（动态，无 4096 上限） */
 };
 
 struct hs_server
@@ -113,11 +110,10 @@ struct hs_server
 	_hs_route_map_t *methods[_HS_COMMON_METHOD_COUNT]; /* 常用 9 个方法固定数组槽 */
 	map(const char *, _hs_route_map_t *) *ext_methods;  /* 扩展方法名 → 内层 path→handler map */
 	_hs_route_map_t *any_routes;                        /* NULL/"*" 任意方法 */
-	int route_count;
-	_hs_midware_t *midwares; /* cbase array，上限 _HS_MAX_MIDWARES */
+	_hs_midware_t *midwares; /* cbase array，无固定条数上限 */
 	hs_spawn_fn spawn;       /* NULL=默认单连接串行；非 NULL=每连接任务 */
 	void *spawn_user;
-	volatile long active_conns; /* 活跃连接任务数（跨线程原子访问） */
+	volatile long active_conns; /* 活跃连接任务数（跨线程原子访问，仅用于退出等待） */
 	volatile long route_lock;   /* spawn 模式下串行化 cbase map 的共享工作槽 */
 };
 
@@ -484,8 +480,8 @@ static int _hs_range_has_ci(const char *hay, size_t hay_len, const char *needle)
 
 /* ---- 请求解析 ---- */
 /* head 是 c->parse 的副本（以 NUL 结尾），会原地把请求行切成 method/target/version；
- * 返回的指针都指向 head 内部。 */
-static int _hs_parse_request(char *head, size_t head_len, const char **method, const char **path, const char **query, size_t *body_len)
+ * 返回的指针都指向 head 内部。支持 Content-Length 或 Transfer-Encoding: chunked（仅单值 chunked）。 */
+static int _hs_parse_request(char *head, size_t head_len, const char **method, const char **path, const char **query, size_t *body_len, int *chunked)
 {
 	char *line_end;
 	char *sp1;
@@ -494,6 +490,7 @@ static int _hs_parse_request(char *head, size_t head_len, const char **method, c
 	char *qm;
 	char *cur;
 	size_t seen_cl = 0;
+	size_t seen_te = 0;
 	size_t cl = 0;
 
 	if (head_len < 4)
@@ -541,7 +538,7 @@ static int _hs_parse_request(char *head, size_t head_len, const char **method, c
 		*query = target + strlen(target);
 	}
 
-	/* 头字段：逐行扫描，只识别 Content-Length，拒绝 Transfer-Encoding / Expect: 100-continue */
+	/* 头字段：逐行扫描，只识别 Content-Length / Transfer-Encoding，拒绝 Expect: 100-continue */
 	cur = line_end + 2;
 	for (;;)
 	{
@@ -596,11 +593,11 @@ static int _hs_parse_request(char *head, size_t head_len, const char **method, c
 				{
 					return -1;
 				}
-				v = v * 10 + (size_t)(*p - '0');
-				if (v > _HS_BODY_MAX)
+				if (v > ((size_t)-1 - (size_t)(*p - '0')) / 10)
 				{
 					return -1;
 				}
+				v = v * 10 + (size_t)(*p - '0');
 				digits++;
 			}
 			if (digits == 0)
@@ -611,7 +608,21 @@ static int _hs_parse_request(char *head, size_t head_len, const char **method, c
 		}
 		else if (_hs_ci_equal(cur, name_len, "Transfer-Encoding"))
 		{
-			return -1;
+			char *vs = colon + 1;
+			char *ve = next;
+			while (vs < ve && (*vs == ' ' || *vs == '	'))
+			{
+				vs++;
+			}
+			while (ve > vs && (ve[-1] == ' ' || ve[-1] == '	'))
+			{
+				ve--;
+			}
+			if (seen_te || !_hs_ci_equal(vs, (size_t)(ve - vs), "chunked"))
+			{
+				return -1;
+			}
+			seen_te = 1;
 		}
 		else if (_hs_ci_equal(cur, name_len, "Expect"))
 		{
@@ -632,79 +643,271 @@ static int _hs_parse_request(char *head, size_t head_len, const char **method, c
 		}
 		cur = next + 2;
 	}
+	if (seen_cl && seen_te)
+	{
+		return -1;
+	}
 	*body_len = seen_cl ? cl : 0;
+	*chunked = seen_te ? 1 : 0;
 	return 0;
 }
 
-/* 读一个完整请求：先找 \r\n\r\n（头部上限 4096），再按 Content-Length 读 body（上限 4096）；
- * 头部读取阶段顺带多读到的 body 之后字节存 c->pending。失败返回 -1（调用方回 400）。 */
+/* ---- 动态缓冲读取（cbase array） ---- */
+static int _hs_buf_append(char **buf, const void *data, size_t n)
+{
+	size_t before;
+	if (n == 0)
+	{
+		return 0;
+	}
+	before = len(*buf);
+	(void)_array_append((void **)buf, *buf, sizeof(char), (void *)data, n);
+	return len(*buf) == before + n ? 0 : -1;
+}
+
+static int _hs_buf_nul_at(char **buf, size_t pos)
+{
+	if (pos < len(*buf))
+	{
+		(*buf)[pos] = '\0';
+		return 0;
+	}
+	if (pos > len(*buf))
+	{
+		return -1;
+	}
+	{
+		char z = '\0';
+		return _hs_buf_append(buf, &z, 1);
+	}
+}
+
+static int _hs_raw_recv_append(hs_conn_t *c, size_t *raw_len)
+{
+	char tmp[_HS_IO_CHUNK];
+	long n = _hs_recv_some(c->fd, tmp, sizeof(tmp));
+	if (n <= 0)
+	{
+		return -1;
+	}
+	if (_hs_buf_append(&c->raw, tmp, (size_t)n) != 0)
+	{
+		return -1;
+	}
+	*raw_len += (size_t)n;
+	return 0;
+}
+
+/* 把 raw[head_len..] 的 chunked wire 数据原地解码到 raw[head_len..]（wpos <= rpos，memmove 安全），
+ * 尾随 trailer 丢弃，消息结束后的多余字节（pipeline/takeover）存入 c->pending 动态数组。
+ * 返回 0 时 *body_len_out=解码后字节数，c->raw[wpos] 已置 NUL。 */
+static int _hs_read_chunked(hs_conn_t *c, size_t head_len, size_t *raw_len, size_t *body_len_out)
+{
+	size_t rpos = head_len;
+	size_t wpos = head_len;
+
+	for (;;)
+	{
+		/* 找 chunk-size 行 */
+		for (;;)
+		{
+			const char *base = c->raw + rpos;
+			size_t avail = *raw_len - rpos;
+			const char *crlf = _hs_memfind(base, avail, "\r\n", 2);
+			if (!crlf)
+			{
+				if (_hs_raw_recv_append(c, raw_len) != 0)
+				{
+					return -1;
+				}
+				continue;
+			}
+			{
+				size_t line_len = (size_t)(crlf - base);
+				size_t chunk_size = 0;
+				size_t i = 0;
+				int digits = 0;
+
+				while (i < line_len)
+				{
+					char ch = base[i];
+					size_t d;
+					if (ch == ';')
+					{
+						break; /* chunk extension 忽略 */
+					}
+					if (ch >= '0' && ch <= '9')
+					{
+						d = (size_t)(ch - '0');
+					}
+					else if (ch >= 'a' && ch <= 'f')
+					{
+						d = (size_t)(ch - 'a' + 10);
+					}
+					else if (ch >= 'A' && ch <= 'F')
+					{
+						d = (size_t)(ch - 'A' + 10);
+					}
+					else
+					{
+						return -1;
+					}
+					if (chunk_size > ((size_t)-1 - d) / 16)
+					{
+						return -1;
+					}
+					chunk_size = chunk_size * 16 + d;
+					digits++;
+					i++;
+				}
+				if (digits == 0)
+				{
+					return -1;
+				}
+				rpos += line_len + 2;
+				if (chunk_size == 0)
+				{
+					/* trailer 段：逐行吞到空行 */
+					for (;;)
+					{
+						const char *tbase = c->raw + rpos;
+						size_t tavail = *raw_len - rpos;
+						const char *tcrlf = _hs_memfind(tbase, tavail, "\r\n", 2);
+						if (!tcrlf)
+						{
+							if (_hs_raw_recv_append(c, raw_len) != 0)
+							{
+								return -1;
+							}
+							continue;
+						}
+						if (tcrlf == tbase)
+						{
+							rpos += 2;
+							goto chunks_done;
+						}
+						rpos = (size_t)(tcrlf - c->raw) + 2;
+					}
+				}
+				if (chunk_size > (size_t)-1 - rpos - 2)
+				{
+					return -1;
+				}
+				while (*raw_len < rpos + chunk_size + 2)
+				{
+					if (_hs_raw_recv_append(c, raw_len) != 0)
+					{
+						return -1;
+					}
+				}
+				memmove(c->raw + wpos, c->raw + rpos, chunk_size);
+				wpos += chunk_size;
+				if (c->raw[rpos + chunk_size] != '\r' || c->raw[rpos + chunk_size + 1] != '\n')
+				{
+					return -1;
+				}
+				rpos += chunk_size + 2;
+				break; /* 读下一个 chunk-size 行 */
+			}
+		}
+	}
+
+chunks_done:
+	/* 消息结束后的多余字节留作 pending；raw 后面若还有 wire 字节不再当 body */
+	array_clear(c->pending);
+	if (*raw_len > rpos && _hs_buf_append(&c->pending, c->raw + rpos, *raw_len - rpos) != 0)
+	{
+		return -1;
+	}
+	if (_hs_buf_nul_at(&c->raw, wpos) != 0)
+	{
+		return -1;
+	}
+	*body_len_out = wpos - head_len;
+	return 0;
+}
+
+/* 读一个完整请求：动态缓冲找 \r\n\r\n（请求头无固定上限），body 支持 Content-Length（无上限）或
+ * Transfer-Encoding: chunked；头部读取阶段多读到的字节存 c->pending（动态）。失败返回 -1（调用方回 400）。 */
 static int _hs_read_request(hs_conn_t *c, hs_request_t *req)
 {
-	size_t got = 0;
+	size_t raw_len = 0;
 	size_t head_len = 0;
 	size_t body_len = 0;
-	size_t req_end;
-	size_t body_have;
-	size_t have;
+	int chunked = 0;
 	const char *method = NULL;
 	const char *path = NULL;
 	const char *query = NULL;
 
 	for (;;)
 	{
-		const char *p = _hs_memfind(c->raw, got, "\r\n\r\n", 4);
+		const char *p = _hs_memfind(c->raw, raw_len, "\r\n\r\n", 4);
 		if (p)
 		{
 			head_len = (size_t)(p - c->raw) + 4;
 			break;
 		}
-		if (got >= _HS_HEAD_MAX)
+		if (_hs_raw_recv_append(c, &raw_len) != 0)
 		{
 			return -1;
 		}
+	}
+	array_clear(c->parse);
+	if (_hs_buf_append(&c->parse, c->raw, head_len) != 0 || _hs_buf_nul_at(&c->parse, head_len) != 0)
+	{
+		return -1;
+	}
+	if (_hs_parse_request(c->parse, head_len, &method, &path, &query, &body_len, &chunked) != 0)
+	{
+		return -1;
+	}
+	if (chunked)
+	{
+		if (_hs_read_chunked(c, head_len, &raw_len, &body_len) != 0)
 		{
-			long n = _hs_recv_some(c->fd, c->raw + got, _HS_HEAD_MAX - got);
+			return -1;
+		}
+	}
+	else
+	{
+		size_t req_end;
+		size_t body_have;
+		if (body_len > (size_t)-1 - head_len)
+		{
+			return -1;
+		}
+		req_end = head_len + body_len;
+		body_have = raw_len - head_len;
+		array_clear(c->pending);
+		if (body_have > body_len)
+		{
+			size_t extra = body_have - body_len;
+			if (_hs_buf_append(&c->pending, c->raw + req_end, extra) != 0)
+			{
+				return -1;
+			}
+		}
+		while (raw_len < req_end)
+		{
+			size_t need = req_end - raw_len;
+			size_t chunk = need < _HS_IO_CHUNK ? need : (size_t)_HS_IO_CHUNK;
+			char tmp[_HS_IO_CHUNK];
+			long n = _hs_recv_some(c->fd, tmp, chunk);
 			if (n <= 0)
 			{
 				return -1;
 			}
-			got += (size_t)n;
+			if (_hs_buf_append(&c->raw, tmp, (size_t)n) != 0)
+			{
+				return -1;
+			}
+			raw_len += (size_t)n;
 		}
-	}
-	if (head_len > _HS_HEAD_MAX)
-	{
-		return -1;
-	}
-	memcpy(c->parse, c->raw, head_len);
-	c->parse[head_len] = '\0';
-	if (_hs_parse_request(c->parse, head_len, &method, &path, &query, &body_len) != 0)
-	{
-		return -1;
-	}
-	req_end = head_len + body_len;
-	body_have = got - head_len;
-	c->pending_len = 0;
-	if (body_have > body_len)
-	{
-		size_t extra = body_have - body_len;
-		memcpy(c->pending, c->raw + req_end, extra);
-		c->pending_len = extra;
-		have = body_len;
-	}
-	else
-	{
-		have = body_have;
-	}
-	while (have < body_len)
-	{
-		long n = _hs_recv_some(c->fd, c->raw + head_len + have, body_len - have);
-		if (n <= 0)
+		if (_hs_buf_nul_at(&c->raw, req_end) != 0)
 		{
 			return -1;
 		}
-		have += (size_t)n;
 	}
-	c->raw[req_end] = '\0';
 	req->method = method;
 	req->path = path;
 	req->query = query;
@@ -728,14 +931,20 @@ static int _hs_begin_response(hs_conn_t *c, int mode, int status, const char *co
 	{
 		return -1;
 	}
-	c->resp_mode = mode;
-	cap = strlen(ct) + 128;
+	cap = strlen(ct) + 160;
 	hdr = (char *)malloc(cap);
 	if (!hdr)
 	{
 		return -1;
 	}
-	n = snprintf(hdr, cap, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", status, _hs_status_text(status), ct, content_length);
+	if (mode == _HS_RESP_CHUNKED)
+	{
+		n = snprintf(hdr, cap, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\nConnection: keep-alive\r\n\r\n", status, _hs_status_text(status), ct);
+	}
+	else
+	{
+		n = snprintf(hdr, cap, "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %zu\r\nConnection: close\r\n\r\n", status, _hs_status_text(status), ct, content_length);
+	}
 	if (n < 0 || (size_t)n >= cap)
 	{
 		free(hdr);
@@ -747,6 +956,7 @@ static int _hs_begin_response(hs_conn_t *c, int mode, int status, const char *co
 	{
 		return -1;
 	}
+	c->resp_mode = mode;
 	c->head_sent = 1;
 	return 0;
 }
@@ -759,9 +969,15 @@ int hs_respond(hs_conn_t *c, int status, const char *content_type, const void *b
 	}
 	if (len == 0)
 	{
+		c->resp_mode = _HS_RESP_DONE;
 		return 0;
 	}
-	return _hs_send_all(c->fd, body, len) == 0 ? 0 : -1;
+	if (_hs_send_all(c->fd, body, len) != 0)
+	{
+		return -1;
+	}
+	c->resp_mode = _HS_RESP_DONE;
+	return 0;
 }
 
 int hs_respond_json(hs_conn_t *c, int status, const char *json)
@@ -774,17 +990,58 @@ int hs_send_head(hs_conn_t *c, int status, const char *content_type, size_t cont
 	return _hs_begin_response(c, _HS_RESP_HEAD, status, content_type, content_length);
 }
 
+int hs_send_head_chunked(hs_conn_t *c, int status, const char *content_type)
+{
+	return _hs_begin_response(c, _HS_RESP_CHUNKED, status, content_type, 0);
+}
+
 int hs_send(hs_conn_t *c, const void *data, size_t len)
 {
-	if (c->taken_over || c->resp_mode != _HS_RESP_HEAD || !c->head_sent)
+	if (c->taken_over || !c->head_sent)
 	{
 		return -1;
 	}
 	if (len == 0)
 	{
-		return 0;
+		return c->resp_mode == _HS_RESP_HEAD || c->resp_mode == _HS_RESP_CHUNKED ? 0 : -1;
 	}
-	return _hs_send_all(c->fd, data, len) == 0 ? 0 : -1;
+	if (c->resp_mode == _HS_RESP_HEAD)
+	{
+		return _hs_send_all(c->fd, data, len) == 0 ? 0 : -1;
+	}
+	if (c->resp_mode == _HS_RESP_CHUNKED)
+	{
+		char prefix[32];
+		int n = snprintf(prefix, sizeof(prefix), "%zx\r\n", len);
+		if (n < 0 || (size_t)n >= sizeof(prefix))
+		{
+			return -1;
+		}
+		if (_hs_send_all(c->fd, prefix, (size_t)n) != 0)
+		{
+			return -1;
+		}
+		if (_hs_send_all(c->fd, data, len) != 0)
+		{
+			return -1;
+		}
+		return _hs_send_all(c->fd, "\r\n", 2) == 0 ? 0 : -1;
+	}
+	return -1;
+}
+
+int hs_send_end(hs_conn_t *c)
+{
+	if (c->taken_over || !c->head_sent || c->resp_mode != _HS_RESP_CHUNKED)
+	{
+		return -1;
+	}
+	if (_hs_send_all(c->fd, "0\r\n\r\n", 5) != 0)
+	{
+		return -1;
+	}
+	c->resp_mode = _HS_RESP_DONE;
+	return 0;
 }
 
 intptr_t hs_takeover(hs_conn_t *c, const void **pending, size_t *pending_len)
@@ -796,10 +1053,10 @@ intptr_t hs_takeover(hs_conn_t *c, const void **pending, size_t *pending_len)
 	c->taken_over = 1;
 	if (pending != NULL && pending_len != NULL)
 	{
-		if (c->pending_len > 0)
+		if (len(c->pending) > 0)
 		{
 			*pending = c->pending;
-			*pending_len = c->pending_len;
+			*pending_len = len(c->pending);
 		}
 		else
 		{
@@ -1175,31 +1432,17 @@ int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_han
 	int is_new = 0;
 	int idx;
 
-	if (hs->route_count >= _HS_MAX_HANDLERS)
-	{
-		return -1;
-	}
 	handler.fn = fn;
 	handler.user = user;
 	if (method == NULL || strcmp(method, "*") == 0)
 	{
-		if (map_add(hs->any_routes, path, handler) == 0)
-		{
-			return -1;
-		}
-		hs->route_count++;
-		return 0;
+		return map_add(hs->any_routes, path, handler) != 0 ? 0 : -1;
 	}
 	idx = _hs_common_method_index(method);
 	if (idx >= 0)
 	{
 		/* map_add 宏直接更新 methods[idx] 数组槽，无需手工写回 */
-		if (map_add(hs->methods[idx], path, handler) == 0)
-		{
-			return -1;
-		}
-		hs->route_count++;
-		return 0;
+		return map_add(hs->methods[idx], path, handler) != 0 ? 0 : -1;
 	}
 	/* 扩展方法：method 名进外层 map（字符串 key 由 map 深拷贝），每个方法一个内层 path→handler map */
 	if (!map_try_get(hs->ext_methods, method, &routes) || routes == NULL)
@@ -1226,24 +1469,22 @@ int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_han
 		return -1;
 	}
 	/* 内层 map_add 可能 resize 改变 routes 指针，写回扩展外层条目 */
-	if (map_add(hs->ext_methods, method, routes) == 0)
-	{
-		return -1;
-	}
-	hs->route_count++;
-	return 0;
+	return map_add(hs->ext_methods, method, routes) != 0 ? 0 : -1;
 }
 
 int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user)
 {
 	_hs_midware_t m;
-	if (len(hs->midwares) >= _HS_MAX_MIDWARES)
+	size_t before;
+	m.fn = fn;
+	m.user = user;
+	before = len(hs->midwares);
+	(void)_array_append((void **)&hs->midwares, hs->midwares, sizeof(*hs->midwares), NULL, 1);
+	if (len(hs->midwares) != before + 1)
 	{
 		return -1;
 	}
-	m.fn = fn;
-	m.user = user;
-	array_append(hs->midwares, m);
+	hs->midwares[before] = m;
 	return 0;
 }
 
@@ -1262,26 +1503,60 @@ static void _hs_close_conn_if_needed(hs_conn_t *c)
 	}
 }
 
+static void _hs_conn_cleanup(hs_conn_t *c)
+{
+	if (c->raw)
+	{
+		array_unmake(c->raw);
+	}
+	if (c->parse)
+	{
+		array_unmake(c->parse);
+	}
+	if (c->pending)
+	{
+		array_unmake(c->pending);
+	}
+}
+
+static int _hs_conn_init(hs_conn_t *c, intptr_t fd)
+{
+	memset(c, 0, sizeof(*c));
+	c->fd = fd;
+	c->raw = array_make(char, 0, 0);
+	c->parse = array_make(char, 0, 0);
+	c->pending = array_make(char, 0, 0);
+	if (!c->raw || !c->parse || !c->pending)
+	{
+		_hs_conn_cleanup(c);
+		return -1;
+	}
+	return 0;
+}
+
 static void _hs_handle_conn(hs_server_t *hs, hs_conn_t *c, intptr_t fd)
 {
 	hs_request_t req;
 	size_t i;
 
-	memset(c, 0, sizeof(*c));
-	c->fd = fd;
+	if (_hs_conn_init(c, fd) != 0)
+	{
+		_HS_CLOSE(fd);
+		return;
+	}
 	_hs_set_nosigpipe(fd);
 	if (_hs_read_request(c, &req) != 0)
 	{
 		(void)hs_respond(c, 400, "text/plain", "bad request\n", 12);
 		_hs_close_conn_if_needed(c);
-		return;
+		goto done;
 	}
 	for (i = 0; i < len(hs->midwares); i++)
 	{
 		if (hs->midwares[i].fn(c, &req, hs->midwares[i].user) != 0)
 		{
 			_hs_close_conn_if_needed(c);
-			return;
+			goto done;
 		}
 	}
 	{
@@ -1290,11 +1565,13 @@ static void _hs_handle_conn(hs_server_t *hs, hs_conn_t *c, intptr_t fd)
 		{
 			handler.fn(c, &req, handler.user);
 			_hs_close_conn_if_needed(c);
-			return;
+			goto done;
 		}
 	}
 	(void)hs_respond(c, 404, "text/plain", "not found\n", 10);
 	_hs_close_conn_if_needed(c);
+done:
+	_hs_conn_cleanup(c);
 }
 
 static void _hs_conn_task_main(void *arg)
@@ -1341,11 +1618,6 @@ void hs_run(hs_server_t *hs, volatile sig_atomic_t *exitflag)
 			else
 			{
 				_hs_conn_task_t *task;
-				if (_hs_atomic_load(&hs->active_conns) >= _HS_MAX_CONNS)
-				{
-					_HS_CLOSE(cfd);
-					continue;
-				}
 				task = (_hs_conn_task_t *)malloc(sizeof(*task));
 				if (!task)
 				{
