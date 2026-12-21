@@ -11,7 +11,7 @@
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
- * @version : 1.5.0
+ * @version : 1.6.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
@@ -21,6 +21,7 @@
  * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、目录 index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle（handler 是路由覆盖注册，避免 add/remove 歧义）
  * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
+ * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（单文件 CBASE_ASSET_DIR 1，CMake 打包脚本记录在接口注释；低于 C23 不提供）
  *
  * 协议与处理契约：
  * - 单请求语义：每连接只解析一个请求，处理完 handler 后 close（响应头一般带 Connection: close；
@@ -60,6 +61,9 @@
  * - 静态文件：hs_static(hs, url_path, file_dir) 注册 GET/HEAD 的 URL 前缀 → 本地目录映射
  *   （自动注册精确路径与末尾 '*' 前缀路由；相对路径 %XX 解码、拒绝 '..'/反斜杠/冒号/NUL、目录补 index.html）；
  *   详见函数注释。静态映射与路由一样须在 hs_run() 前注册，上下文由 hs_destroy() 释放。
+ * - 嵌入资源：hs_static_asset(hs, url_path, bundle, bundle_size) 用单个目录包提供与 hs_static 相同的
+ *   URL/路径/MIME/GET/HEAD 语义，不读本地文件；调用方用 C23 #embed 在编译期把目录包文件嵌入。
+ *   该函数仅在 C23 且编译器支持 __has_embed 时声明，低于 C23 的编译器完全不提供。
  * - 响应：一次性 hs_respond / hs_respond_json；定长分段 hs_send_head + 0..N 次 hs_send；
  *   chunked 流式 hs_send_head_chunked + 0..N 次 hs_send（每次一个 chunk）+ hs_send_end 收尾（SSE 等）。
  *   三种响应方式互斥；成功调用 hs_takeover 后不能再发任何库响应。
@@ -215,6 +219,75 @@ int hs_add_midware(hs_server_t *hs, hs_midware_fn fn, void *user);
  *       url_path/file_dir 不得为 NULL（未设防）；字符串注册时由库拷贝保存，调用方可立即释放。
  */
 int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir);
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+/*
+ * 目录包格式（CBASE_ASSET_DIR 1，路径/文件内容均按原始字节处理）：
+ *   CBASE_ASSET_DIR 1\n
+ *   <path_len> <file_size> <path>\n
+ *   ...（按相对路径字典序，0..N 行）
+ *   \n
+ *   <按上面顺序直接拼接的文件原始字节>
+ *
+ * - <path_len> 是 <path> 的字节数；<path> 使用相对路径、“/” 分隔，不含前导 “/”、反斜杠、冒号、NUL 或 “..” 段。
+ * - 第一个空行结束文本索引，之后依次是每个文件的原始字节（无压缩、无对齐填充、无 NUL 结尾）。
+ * - 目录包由下面的 CMake 脚本生成；文件内容不进 C 源码，C 端只写一次 #embed。
+ */
+// CMake 目录打包脚本（保存为 embed_assets.cmake；用法：
+//   cmake -DROOT=<web目录> -DOUT=<输出.cpack> -P embed_assets.cmake）：
+//
+//   if(NOT DEFINED ROOT OR NOT DEFINED OUT)
+//       message(FATAL_ERROR "ROOT and OUT required")
+//   endif()
+//   file(GLOB_RECURSE _files "${ROOT}/*")
+//   list(SORT _files)
+//   set(_meta "CBASE_ASSET_DIR 1\n")
+//   set(_data_files "")
+//   foreach(_f IN LISTS _files)
+//       if(IS_DIRECTORY "${_f}")
+//           continue()
+//       endif()
+//       file(RELATIVE_PATH _rel "${ROOT}" "${_f}")
+//       file(TO_CMAKE_PATH "${_rel}" _rel)
+//       file(SIZE "${_f}" _size)
+//       string(LENGTH "${_rel}" _plen)
+//       string(APPEND _meta "${_plen} ${_size} ${_rel}\n")
+//       list(APPEND _data_files "${_f}")
+//   endforeach()
+//   string(APPEND _meta "\n")
+//   file(WRITE "${OUT}" "${_meta}")
+//   foreach(_f IN LISTS _data_files)
+//       file(READ "${_f}" _data)
+//       file(APPEND "${OUT}" "${_data}")
+//   endforeach()
+//
+// 调用示例：
+//   static const unsigned char web_bundle[] = { #embed "web.cpack" };
+//   hs_static_asset(hs, "/", web_bundle, sizeof(web_bundle));
+/**
+ * @brief 注册嵌入目录包映射：把 url_path 前缀下的 GET/HEAD 请求映射到目录包内的文件
+ * @param hs 服务器句柄
+ * @param url_path URL 路径前缀（须非空且以 '/' 开头，如 "/" 或 "/assets"；末尾 '/' 会被忽略；
+ *                 "/assets" 匹配 "/assets"、"/assets/" 及 "/assets/..."，不匹配 "/assetsx"）
+ * @param bundle 目录包字节指针（由 C23 #embed 嵌入的 .cpack 文件；不得为 NULL；库不拷贝）
+ * @param bundle_size 目录包字节数（通常为 sizeof(bundle)）
+ * @return 0 成功（内存不足、目录包格式非法或内部路由注册失败返回 -1）
+ * @note 仅在 C23 且编译器支持 __has_embed 时声明（#embed 可用）；低于 C23 或不支持 #embed 的环境不提供。
+ *       目录包格式和 CMake 生成脚本见上方注释。注册时解析目录包文本索引并建立 {path,data,size} 数组；
+ *       bundle 必须存活到 hs_destroy() 返回（通常为 static const 数组，由 #embed 生成）；url_path 由库拷贝。
+ *       请求阶段只查内存索引、直接 hs_send 发送数据切片，不做文件 I/O、不解压。
+ *       内部注册 GET/HEAD 的精确 path + 末尾 '*' 前缀路由，须在 hs_run() 之前调用；同一路径重复注册
+ *       由 map 覆盖（后注册生效）。请求相对前缀的路径先做 %XX 解码；拒绝 NUL、反斜杠、':'、解码后以 '/'
+ *       开头的绝对路径、任何以 ".." 开头的路径段（含 Windows 尾随空格/点的变体）和非法 % 转义。
+ *       相对路径为空或以 '/' 结尾时补 index.html；不提供目录列表/自动重定向。目录包内路径精确匹配；
+ *       返回 400（非法 % 转义）、403（路径穿越/禁止字符）、404（未命中）、500（内存不足）；
+ *       Content-Type 按扩展名映射（文本类带 charset=utf-8），未知类型 application/octet-stream；
+ *       GET 用 hs_send_head + hs_send 发送，HEAD 只发响应头（Content-Length 为资源字节数）；
+ *       索引只读，可在 hs_set_spawn() 并发模式下使用。
+ */
+int hs_static_asset(hs_server_t *hs, const char *url_path,
+                    const void *bundle, size_t bundle_size);
+#endif
 
 /**
  * @brief 设置连接任务调度器：每个 accept 的连接交给独立任务执行（如 cogo 协程并发处理）

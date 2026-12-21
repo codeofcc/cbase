@@ -4,7 +4,7 @@
  * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/动态缓冲/流式/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.5.0
+ * @version : 1.6.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
@@ -1675,6 +1675,12 @@ static int test_write_text(const char *path, const char *text)
 }
 
 /* ---- 12. 静态文件 ---- */
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+static const unsigned char g_test_asset_bundle[] = {
+#embed "httpserver_asset.cpack"
+};
+#endif
+
 static void test_static_files(void)
 {
 	const char *tmp = getenv("TEMP");
@@ -1851,6 +1857,154 @@ static void test_static_files(void)
 	(void)TEST_RMDIR(base);
 }
 
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+/* ---- 13. 嵌入目录包（C23 #embed） ---- */
+static void test_static_assets(void)
+{
+	static const char bad_bundle[] = "CBASE_ASSET_DIR 1\n3 1 ../\n\nx";
+	static const char bad_magic[] = "CBASE_ASSET_DIR 2\n\n";
+	static const char empty_bundle[] = "CBASE_ASSET_DIR 1\n\n";
+	const char bin_body[] = "\x00\xff\x01\x02\x00";
+	char resp[4096];
+	hs_server_t *hs;
+	srv_ctx_t ctx;
+	Thread th;
+	int port;
+	int n;
+
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "asset hs_create");
+	if (hs == NULL)
+	{
+		return;
+	}
+	CHECK(hs_static_asset(hs, "/bad", bad_bundle, sizeof(bad_bundle) - 1) == -1,
+	      "asset reject .. path");
+	CHECK(hs_static_asset(hs, "/badmagic", bad_magic, sizeof(bad_magic) - 1) == -1,
+	      "asset reject bad magic");
+	CHECK(hs_static_asset(hs, "/", g_test_asset_bundle, sizeof(g_test_asset_bundle)) == 0,
+	      "asset register /");
+	CHECK(hs_static_asset(hs, "/embedded/", g_test_asset_bundle,
+	                      sizeof(g_test_asset_bundle)) == 0,
+	      "asset register /embedded/");
+	CHECK(hs_static_asset(hs, "/e", empty_bundle, sizeof(empty_bundle) - 1) == 0,
+	      "asset register empty bundle");
+	port = hs_port(hs);
+	srv_start(&ctx, &th, hs);
+
+	n = http_get(port, "/", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL,
+	      "asset GET / 200");
+	CHECK(n > 0 && strstr(resp, "Content-Type: text/html; charset=utf-8\r\n") != NULL,
+	      "asset GET / mime");
+	CHECK(n > 0 && strstr(resp, "Content-Length: 13\r\n") != NULL,
+	      "asset GET / content-length");
+	CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+	      "asset GET / body");
+
+	n = http_get(port, "/assets/app.js", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "Content-Type: application/javascript; charset=utf-8\r\n") != NULL,
+	      "asset GET js mime");
+	CHECK(n > 0 && body_equals(resp, n, "console.log(1);", 15),
+	      "asset GET js body");
+
+	n = http_get(port, "/hello%20world.txt", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "Content-Type: text/plain; charset=utf-8\r\n") != NULL &&
+	              body_equals(resp, n, "space", 5),
+	      "asset percent decode");
+
+	n = http_get(port, "/bin.dat", resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, bin_body, 5),
+	      "asset binary body with NUL");
+	CHECK(n > 0 && strstr(resp, "Content-Type: application/octet-stream\r\n") != NULL,
+	      "asset unknown mime");
+
+	n = http_get(port, "/noext", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "Content-Type: application/octet-stream\r\n") != NULL &&
+	              body_equals(resp, n, "raw", 3),
+	      "asset noext mime/body");
+
+	n = http_get(port, "/empty", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL &&
+	              strstr(resp, "Content-Length: 0\r\n") != NULL &&
+	              find_header_end(resp, n) == n,
+	      "asset empty file");
+
+	n = http_get(port, "/sub/", resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "subhome", 7),
+	      "asset subdir index.html");
+
+	n = http_get(port, "/embedded", resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+	      "asset prefix /embedded index");
+	n = http_get(port, "/embedded/", resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "<h1>home</h1>", 13),
+	      "asset prefix /embedded/ index");
+
+	{
+		const char hreq[] = "HEAD /embedded/assets/app.js HTTP/1.1\r\nHost: t\r\n\r\n";
+		n = http_request(port, hreq, sizeof(hreq) - 1, resp, sizeof(resp));
+		CHECK(n > 0 && strstr(resp, "HTTP/1.1 200 OK\r\n") != NULL &&
+		              strstr(resp, "Content-Length: 15\r\n") != NULL &&
+		              find_header_end(resp, n) == n,
+		      "asset HEAD headers only");
+	}
+
+	n = http_get(port, "/missing", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL,
+	      "asset missing 404");
+	n = http_get(port, "/embeddedx", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL,
+	      "asset prefix boundary 404");
+	n = http_get(port, "/%ZZ", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 400 Bad Request\r\n") != NULL,
+	      "asset malformed percent 400");
+	n = http_get(port, "/%2e%2e/data.txt", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 403 Forbidden\r\n") != NULL,
+	      "asset traversal 403");
+	n = http_get(port, "/e/", resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL,
+	      "asset empty bundle 404");
+
+	srv_stop(&ctx, &th);
+	hs_destroy(hs);
+
+	/* spawn 并发读取同一只读索引 */
+	spawn_reset();
+	hs = hs_create("127.0.0.1", 0);
+	CHECK(hs != NULL, "asset spawn hs_create");
+	if (hs != NULL)
+	{
+		Thread th1;
+		Thread th2;
+		test_client_ctx_t c1;
+		test_client_ctx_t c2;
+		hs_set_spawn(hs, test_spawn, NULL);
+		CHECK(hs_static_asset(hs, "/", g_test_asset_bundle, sizeof(g_test_asset_bundle)) == 0,
+		      "asset spawn register /");
+		port = hs_port(hs);
+		memset(&c1, 0, sizeof(c1));
+		c1.port = port;
+		c1.request = "GET /assets/app.js HTTP/1.1\r\nHost: t\r\n\r\n";
+		memset(&c2, 0, sizeof(c2));
+		c2.port = port;
+		c2.request = "GET /assets/app.js HTTP/1.1\r\nHost: t\r\n\r\n";
+		srv_start(&ctx, &th, hs);
+		thread_create(&th1, test_client_thread, &c1);
+		thread_create(&th2, test_client_thread, &c2);
+		thread_join(th1, 0);
+		thread_join(th2, 0);
+		CHECK(c1.done && c2.done &&
+		              body_equals(c1.resp, c1.rc, "console.log(1);", 15) &&
+		              body_equals(c2.resp, c2.rc, "console.log(1);", 15),
+		      "asset spawn concurrent GET body");
+		srv_stop(&ctx, &th);
+		hs_destroy(hs);
+		spawn_reset();
+	}
+}
+#endif
+
 int main(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -1875,6 +2029,10 @@ int main(void)
 	test_large_chunked_stream();
 	printf("httpserver_test: static files\n");
 	test_static_files();
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+	printf("httpserver_test: static assets\n");
+	test_static_assets();
+#endif
 	printf("httpserver_test: takeover\n");
 	test_takeover();
 	printf("httpserver_test: exitflag\n");

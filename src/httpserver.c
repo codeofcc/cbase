@@ -5,7 +5,7 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.5.0
+ * @version : 1.6.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
@@ -15,6 +15,7 @@
  * - 2026.12.21 增加 hs_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
  * - 2026.12.21 hs_add_handler 重命名为 hs_handle
  * - 2026.12.21 静态文件注册函数命名统一为 hs_static（去掉 add_ 前缀）
+ * - 2026.12.21 增加 hs_static_asset 嵌入目录包映射（C23 #embed，低于 C23 不提供）
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -96,11 +97,23 @@ typedef struct _hs_midware
 	void *user;
 } _hs_midware_t;
 
-/* 静态文件映射上下文（hs_static 分配，hs_destroy 统一释放） */
+/* 嵌入目录包表项（hs_static_asset 注册时解析目录包生成） */
+typedef struct _hs_asset_entry
+{
+	const char *path; /* 指向目录包内的路径字节（不以 NUL 结尾） */
+	size_t path_len;
+	const unsigned char *data; /* 指向目录包内的文件原始字节 */
+	size_t size;
+} _hs_asset_entry_t;
+
+/* 静态文件/嵌入目录包映射上下文（hs_static / hs_static_asset 分配，hs_destroy 统一释放） */
 typedef struct _hs_static_ctx
 {
 	char *prefix; /* URL 前缀（已去掉末尾 '/'，根为 "/"） */
-	char *dir;    /* 本地根目录（注册时拷贝） */
+	char *dir;    /* 本地根目录（hs_static；注册时拷贝） */
+	int is_asset; /* 0=本地目录，1=嵌入目录包 */
+	_hs_asset_entry_t *entries; /* 嵌入目录包索引（hs_static_asset） */
+	size_t entry_count;
 } _hs_static_ctx_t;
 
 struct hs_conn
@@ -1226,6 +1239,18 @@ static void _hs_free_routes(hs_server_t *hs)
 	}
 }
 
+static void _hs_free_static_ctx(_hs_static_ctx_t *ctx)
+{
+	if (ctx == NULL)
+	{
+		return;
+	}
+	free(ctx->prefix);
+	free(ctx->dir);
+	free(ctx->entries);
+	free(ctx);
+}
+
 static void _hs_free_statics(hs_server_t *hs)
 {
 	size_t i;
@@ -1235,13 +1260,7 @@ static void _hs_free_statics(hs_server_t *hs)
 	}
 	for (i = 0; i < len(hs->statics); i++)
 	{
-		_hs_static_ctx_t *ctx = hs->statics[i];
-		if (ctx != NULL)
-		{
-			free(ctx->prefix);
-			free(ctx->dir);
-			free(ctx);
-		}
+		_hs_free_static_ctx(hs->statics[i]);
 	}
 	array_unmake(hs->statics);
 	hs->statics = NULL;
@@ -1762,6 +1781,21 @@ static int _hs_static_decode(const char *src, char *dst)
 	return 0;
 }
 
+static const _hs_asset_entry_t *_hs_asset_lookup(const _hs_static_ctx_t *ctx,
+                                                 const char *rel, size_t rel_len)
+{
+	size_t i;
+	for (i = 0; i < ctx->entry_count; i++)
+	{
+		const _hs_asset_entry_t *e = &ctx->entries[i];
+		if (e->path_len == rel_len && memcmp(e->path, rel, rel_len) == 0)
+		{
+			return e;
+		}
+	}
+	return NULL;
+}
+
 static void _hs_static_handler(hs_conn_t *c, const hs_request_t *req, void *user)
 {
 	_hs_static_ctx_t *ctx = (_hs_static_ctx_t *)user;
@@ -1813,6 +1847,28 @@ static void _hs_static_handler(hs_conn_t *c, const hs_request_t *req, void *user
 	{
 		memcpy(rel + rel_len, "index.html", 11);
 		rel_len += 10;
+	}
+	if (ctx->is_asset)
+	{
+		const _hs_asset_entry_t *asset = _hs_asset_lookup(ctx, rel, rel_len);
+		if (asset == NULL)
+		{
+			free(rel);
+			_hs_static_error(c, is_head, 404, "not found\n");
+			return;
+		}
+		mime = _hs_static_mime(rel);
+		if (hs_send_head(c, 200, mime, asset->size) != 0)
+		{
+			free(rel);
+			return;
+		}
+		if (!is_head && asset->size > 0)
+		{
+			(void)hs_send(c, asset->data, asset->size);
+		}
+		free(rel);
+		return;
 	}
 	dir_len = strlen(ctx->dir);
 	full_len = dir_len + 1 + rel_len + 1;
@@ -1905,20 +1961,10 @@ static char *_hs_static_prefix_key(const char *prefix)
 	return key;
 }
 
-int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
+static char *_hs_static_prefix_dup(const char *url_path)
 {
-	_hs_static_ctx_t *ctx;
-	char *prefix_key;
-	size_t plen;
-	size_t before;
-	int rc = 0;
-
-	ctx = (_hs_static_ctx_t *)calloc(1, sizeof(*ctx));
-	if (ctx == NULL)
-	{
-		return -1;
-	}
-	plen = strlen(url_path);
+	size_t plen = strlen(url_path);
+	char *prefix;
 	while (plen > 1 && url_path[plen - 1] == '/')
 	{
 		plen--;
@@ -1927,47 +1973,255 @@ int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
 	{
 		plen = 1;
 	}
-	ctx->prefix = (char *)malloc(plen + 1);
-	if (ctx->prefix == NULL)
+	prefix = (char *)malloc(plen + 1);
+	if (prefix == NULL)
 	{
-		free(ctx);
+		return NULL;
+	}
+	memcpy(prefix, url_path, plen);
+	prefix[plen] = '\0';
+	return prefix;
+}
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+static int _hs_asset_parse_size(const unsigned char *bundle, size_t limit,
+                                size_t *pos, size_t *out)
+{
+	size_t p = *pos;
+	size_t v = 0;
+	int digits = 0;
+	while (p < limit && bundle[p] >= '0' && bundle[p] <= '9')
+	{
+		size_t d = (size_t)(bundle[p] - '0');
+		if (v > ((size_t)-1 - d) / 10)
+		{
+			return 0;
+		}
+		v = v * 10 + d;
+		p++;
+		digits++;
+	}
+	if (digits == 0)
+	{
+		return 0;
+	}
+	*pos = p;
+	*out = v;
+	return 1;
+}
+
+/* 解析一行文本索引；*end=1 表示空行（索引结束），成功返回 1，格式错误返回 0 */
+static int _hs_asset_parse_line(const unsigned char *bundle, size_t limit, size_t *pos,
+                                const unsigned char **path, size_t *path_len,
+                                size_t *file_size, int *end)
+{
+	size_t p = *pos;
+	size_t plen;
+	size_t fsize;
+	size_t i;
+	const unsigned char *path_bytes;
+
+	if (p >= limit)
+	{
+		return 0;
+	}
+	if (bundle[p] == '\n')
+	{
+		*pos = p + 1;
+		*end = 1;
+		return 1;
+	}
+	if (bundle[p] == '\r' && p + 1 < limit && bundle[p + 1] == '\n')
+	{
+		*pos = p + 2;
+		*end = 1;
+		return 1;
+	}
+	*end = 0;
+	if (!_hs_asset_parse_size(bundle, limit, &p, &plen))
+	{
+		return 0;
+	}
+	if (p >= limit || bundle[p] != ' ')
+	{
+		return 0;
+	}
+	p++;
+	if (!_hs_asset_parse_size(bundle, limit, &p, &fsize))
+	{
+		return 0;
+	}
+	if (p >= limit || bundle[p] != ' ')
+	{
+		return 0;
+	}
+	p++;
+	if (plen == 0 || plen > limit - p)
+	{
+		return 0;
+	}
+	path_bytes = bundle + p;
+	p += plen;
+	if (path_bytes[0] == '/')
+	{
+		return 0;
+	}
+	for (i = 0; i < plen; i++)
+	{
+		unsigned char ch = path_bytes[i];
+		if (ch == 0 || ch == '\\' || ch == ':')
+		{
+			return 0;
+		}
+	}
+	i = 0;
+	while (i < plen)
+	{
+		size_t j = i;
+		while (j < plen && path_bytes[j] != '/')
+		{
+			j++;
+		}
+		if (j == i)
+		{
+			return 0; /* 空路径段 */
+		}
+		if (j - i >= 2 && path_bytes[i] == '.' && path_bytes[i + 1] == '.')
+		{
+			return 0;
+		}
+		i = j + 1;
+	}
+	if (p < limit && bundle[p] == '\r')
+	{
+		p++;
+	}
+	if (p >= limit || bundle[p] != '\n')
+	{
+		return 0;
+	}
+	p++;
+	*path = path_bytes;
+	*path_len = plen;
+	*file_size = fsize;
+	*pos = p;
+	return 1;
+}
+
+static int _hs_asset_parse_bundle(const unsigned char *bundle, size_t bundle_size,
+                                  _hs_asset_entry_t **out_entries, size_t *out_count)
+{
+	static const char magic[] = "CBASE_ASSET_DIR 1\n";
+	size_t magic_len = sizeof(magic) - 1;
+	size_t p;
+	size_t data_start = 0;
+	size_t count = 0;
+	size_t data_off;
+	size_t i;
+	_hs_asset_entry_t *entries = NULL;
+
+	if (bundle == NULL || bundle_size < magic_len ||
+	    memcmp(bundle, magic, magic_len) != 0)
+	{
 		return -1;
 	}
-	memcpy(ctx->prefix, url_path, plen);
-	ctx->prefix[plen] = '\0';
-	ctx->dir = _hs_strdup(file_dir);
-	if (ctx->dir == NULL)
+	p = magic_len;
+	for (;;)
 	{
-		free(ctx->prefix);
-		free(ctx);
+		size_t next = p;
+		const unsigned char *path;
+		size_t path_len;
+		size_t file_size;
+		int end = 0;
+		if (!_hs_asset_parse_line(bundle, bundle_size, &next, &path, &path_len,
+		                          &file_size, &end))
+		{
+			return -1;
+		}
+		p = next;
+		if (end)
+		{
+			data_start = p;
+			break;
+		}
+		count++;
+	}
+	if (count > 0)
+	{
+		if (count > ((size_t)-1) / sizeof(*entries))
+		{
+			return -1;
+		}
+		entries = (_hs_asset_entry_t *)malloc(count * sizeof(*entries));
+		if (entries == NULL)
+		{
+			return -1;
+		}
+	}
+	p = magic_len;
+	data_off = data_start;
+	for (i = 0; i < count; i++)
+	{
+		size_t next = p;
+		const unsigned char *path;
+		size_t path_len;
+		size_t file_size;
+		int end = 0;
+		if (!_hs_asset_parse_line(bundle, bundle_size, &next, &path, &path_len,
+		                          &file_size, &end) || end || data_off > bundle_size ||
+		    file_size > bundle_size - data_off)
+		{
+			free(entries);
+			return -1;
+		}
+		entries[i].path = (const char *)path;
+		entries[i].path_len = path_len;
+		entries[i].data = bundle + data_off;
+		entries[i].size = file_size;
+		data_off += file_size;
+		p = next;
+	}
+	if (data_off != bundle_size)
+	{
+		free(entries);
 		return -1;
 	}
+	*out_entries = entries;
+	*out_count = count;
+	return 0;
+}
+#endif
+
+static int _hs_static_register(hs_server_t *hs, _hs_static_ctx_t *ctx)
+{
+	char *prefix_key;
+	size_t before;
+	int rc = 0;
+
 	if (hs->statics == NULL)
 	{
 		hs->statics = array_make(_hs_static_ctx_t *, 0, 0);
 		if (hs->statics == NULL)
 		{
-			free(ctx->prefix);
-			free(ctx->dir);
-			free(ctx);
+			_hs_free_static_ctx(ctx);
 			return -1;
 		}
+	}
+	prefix_key = _hs_static_prefix_key(ctx->prefix);
+	if (prefix_key == NULL)
+	{
+		_hs_free_static_ctx(ctx);
+		return -1;
 	}
 	before = len(hs->statics);
 	(void)_array_append((void **)&hs->statics, hs->statics, sizeof(*hs->statics), NULL, 1);
 	if (len(hs->statics) != before + 1)
 	{
-		free(ctx->prefix);
-		free(ctx->dir);
-		free(ctx);
+		free(prefix_key);
+		_hs_free_static_ctx(ctx);
 		return -1;
 	}
 	hs->statics[before] = ctx;
-	prefix_key = _hs_static_prefix_key(ctx->prefix);
-	if (prefix_key == NULL)
-	{
-		return -1;
-	}
 	if (hs_handle(hs, "GET", ctx->prefix, _hs_static_handler, ctx) != 0)
 	{
 		rc = -1;
@@ -1987,6 +2241,58 @@ int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
 	free(prefix_key);
 	return rc;
 }
+
+int hs_static(hs_server_t *hs, const char *url_path, const char *file_dir)
+{
+	_hs_static_ctx_t *ctx;
+
+	ctx = (_hs_static_ctx_t *)calloc(1, sizeof(*ctx));
+	if (ctx == NULL)
+	{
+		return -1;
+	}
+	ctx->prefix = _hs_static_prefix_dup(url_path);
+	if (ctx->prefix == NULL)
+	{
+		_hs_free_static_ctx(ctx);
+		return -1;
+	}
+	ctx->dir = _hs_strdup(file_dir);
+	if (ctx->dir == NULL)
+	{
+		_hs_free_static_ctx(ctx);
+		return -1;
+	}
+	return _hs_static_register(hs, ctx);
+}
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 202311L && defined(__has_embed)
+int hs_static_asset(hs_server_t *hs, const char *url_path,
+                    const void *bundle, size_t bundle_size)
+{
+	_hs_static_ctx_t *ctx;
+
+	ctx = (_hs_static_ctx_t *)calloc(1, sizeof(*ctx));
+	if (ctx == NULL)
+	{
+		return -1;
+	}
+	ctx->prefix = _hs_static_prefix_dup(url_path);
+	if (ctx->prefix == NULL)
+	{
+		_hs_free_static_ctx(ctx);
+		return -1;
+	}
+	ctx->is_asset = 1;
+	if (_hs_asset_parse_bundle((const unsigned char *)bundle, bundle_size,
+	                           &ctx->entries, &ctx->entry_count) != 0)
+	{
+		_hs_free_static_ctx(ctx);
+		return -1;
+	}
+	return _hs_static_register(hs, ctx);
+}
+#endif
 
 void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user)
 {
