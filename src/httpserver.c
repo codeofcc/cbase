@@ -69,16 +69,17 @@ typedef socklen_t _hs_socklen_t;
 #define _HS_RESP_HEAD 1
 #define _HS_RESP_FULL 2
 
-typedef struct _hs_route
+typedef struct _hs_handler
 {
-	char *method; /* NULL = 任意方法 */
 	hs_handler_fn fn;
 	void *user;
-	size_t order;             /* 注册序号：精确路径与 * 前缀同时命中时取序号小者 */
-	struct _hs_route *next;   /* 同一路径/前缀下的多条路由，按注册顺序 */
-} _hs_route_t;
+} _hs_handler_t;
 
-typedef map(const char *, _hs_route_t *) _hs_route_map_t;
+/* 一个方法一个 map：key=注册 path 原文（末尾 '*' 为前缀键），value=handler */
+typedef map(const char *, _hs_handler_t) _hs_route_map_t;
+
+/* 方法名（"*" 合并任意方法）→ 该方法的路由 map 指针 */
+typedef map(const char *, _hs_route_map_t *) _hs_methods_map_t;
 
 typedef struct _hs_midware
 {
@@ -102,8 +103,7 @@ struct hs_server
 {
 	intptr_t listen_fd;
 	int port;
-	_hs_route_map_t *exact_routes;  /* key=完全路径，value=该路径路由链表头 */
-	_hs_route_map_t *prefix_routes; /* key=去掉末尾 '*' 的前缀，value=该前缀路由链表头 */
+	_hs_methods_map_t *methods; /* key=方法名（或 "*"），value=该方法的 path→handler map */
 	int route_count;
 	_hs_midware_t midwares[_HS_MAX_MIDWARES];
 	int midware_count;
@@ -318,17 +318,6 @@ static intptr_t _hs_accept_one(intptr_t listen_fd)
 }
 
 /* ---- 通用小工具 ---- */
-static char *_hs_strdup(const char *s)
-{
-	size_t n = strlen(s) + 1;
-	char *p = (char *)malloc(n);
-	if (p)
-	{
-		memcpy(p, s, n);
-	}
-	return p;
-}
-
 static const char *_hs_status_text(int status)
 {
 	switch (status)
@@ -762,83 +751,97 @@ static int _hs_is_prefix_path(const char *path, size_t *prefix_len)
 	return 0;
 }
 
-static int _hs_method_match(const _hs_route_t *r, const char *method)
+static int _hs_lookup_handler(_hs_route_map_t *routes, const char *path, _hs_handler_t *out)
 {
-	return r->method == NULL || strcmp(r->method, method) == 0;
-}
-
-static _hs_route_t *_hs_find_route(hs_server_t *hs, const char *method, const char *path)
-{
-	_hs_route_t *best = NULL;
-	_hs_route_t *r;
-	_hs_route_t *head = NULL;
+	_hs_handler_t handler;
+	_hs_handler_t best_handler;
+	size_t best_len = 0;
 	size_t i;
+	int found = 0;
 
-	/* 精确路径：map 直接查 key=path；同 path 的链表按注册顺序，首个方法匹配即该路径最早路由 */
-	if (map_try_get(hs->exact_routes, path, &head))
+	/* 先精确查 path；同一个方法 map 里未命中再扫末尾 '*' 的前缀键，取最长前缀 */
+	if (map_try_get(routes, path, &handler))
 	{
-		for (r = head; r != NULL; r = r->next)
-		{
-			if (_hs_method_match(r, method))
-			{
-				best = r;
-				break;
-			}
-		}
+		*out = handler;
+		return 1;
 	}
-	/* 前缀路由：遍历前缀 map 的槽，命中同一前缀的链表中首个方法匹配路由；与精确命中比注册序号 */
-	for (i = 0; i < cap(hs->prefix_routes); i++)
+	for (i = 0; i < cap(routes); i++)
 	{
-		const char *prefix;
+		const char *key;
 		size_t prefix_len;
-		if (!map_is_entry(hs->prefix_routes[i]))
+		if (!map_is_entry(routes[i]))
 		{
 			continue;
 		}
-		prefix = hs->prefix_routes[i].key;
-		prefix_len = strlen(prefix);
-		head = hs->prefix_routes[i].value;
-		for (r = head; r != NULL; r = r->next)
+		key = routes[i].key;
+		if (!_hs_is_prefix_path(key, &prefix_len))
 		{
-			if (!_hs_method_match(r, method))
+			continue;
+		}
+		if (strncmp(key, path, prefix_len) != 0)
+		{
+			continue;
+		}
+		if (!found || prefix_len > best_len)
+		{
+			best_handler = routes[i].value;
+			best_len = prefix_len;
+			found = 1;
+		}
+	}
+	if (found)
+	{
+		*out = best_handler;
+		return 1;
+	}
+	return 0;
+}
+
+static int _hs_find_handler(hs_server_t *hs, const char *method, const char *path, _hs_handler_t *out)
+{
+	_hs_route_map_t *routes = NULL;
+
+	/* 先查请求方法自己的 map；未命中再查 "*" 任意方法 map */
+	if (map_try_get(hs->methods, method, &routes) && routes != NULL)
+	{
+		if (_hs_lookup_handler(routes, path, out))
+		{
+			return 1;
+		}
+	}
+	if (strcmp(method, "*") != 0)
+	{
+		routes = NULL;
+		if (map_try_get(hs->methods, "*", &routes) && routes != NULL)
+		{
+			if (_hs_lookup_handler(routes, path, out))
 			{
-				continue;
-			}
-			if (strncmp(prefix, path, prefix_len) == 0)
-			{
-				if (best == NULL || r->order < best->order)
-				{
-					best = r;
-				}
-				break;
+				return 1;
 			}
 		}
 	}
-	return best;
+	return 0;
 }
 
-static void _hs_free_route_map(_hs_route_map_t *map)
+static void _hs_free_methods_map(_hs_methods_map_t *methods)
 {
 	size_t i;
-	if (map == NULL)
+	if (methods == NULL)
 	{
 		return;
 	}
-	for (i = 0; i < cap(map); i++)
+	for (i = 0; i < cap(methods); i++)
 	{
-		if (map_is_entry(map[i]))
+		if (map_is_entry(methods[i]))
 		{
-			_hs_route_t *r = map[i].value;
-			while (r != NULL)
+			_hs_route_map_t *routes = methods[i].value;
+			if (routes != NULL)
 			{
-				_hs_route_t *next = r->next;
-				free(r->method);
-				free(r);
-				r = next;
+				map_unmake(routes);
 			}
 		}
 	}
-	map_unmake(map);
+	map_unmake(methods);
 }
 
 static int _hs_parse_ipv4(const char *s, struct in_addr *out)
@@ -939,9 +942,8 @@ hs_server_t *hs_create(const char *bind_ip, int port)
 	}
 	hs->listen_fd = -1;
 	hs->port = port;
-	hs->exact_routes = (_hs_route_map_t *)map_make(const char *, _hs_route_t *);
-	hs->prefix_routes = (_hs_route_map_t *)map_make(const char *, _hs_route_t *);
-	if (!hs->exact_routes || !hs->prefix_routes)
+	hs->methods = (_hs_methods_map_t *)map_make(const char *, _hs_route_map_t *);
+	if (!hs->methods)
 	{
 		goto fail;
 	}
@@ -993,8 +995,7 @@ fail:
 	{
 		_HS_CLOSE(lfd);
 	}
-	_hs_free_route_map(hs->exact_routes);
-	_hs_free_route_map(hs->prefix_routes);
+	_hs_free_methods_map(hs->methods);
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -1009,8 +1010,7 @@ void hs_destroy(hs_server_t *hs)
 		_HS_CLOSE(hs->listen_fd);
 		hs->listen_fd = -1;
 	}
-	_hs_free_route_map(hs->exact_routes);
-	_hs_free_route_map(hs->prefix_routes);
+	_hs_free_methods_map(hs->methods);
 	free(hs);
 #if defined(_WIN32) || defined(_WIN64)
 	WSACleanup();
@@ -1019,85 +1019,45 @@ void hs_destroy(hs_server_t *hs)
 
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
 {
-	_hs_route_map_t *map;
-	_hs_route_t *r;
-	_hs_route_t *head = NULL;
-	_hs_route_t *tail;
-	char *method_copy = NULL;
-	char *prefix_key = NULL;
-	const char *key;
-	size_t prefix_len;
-	int is_prefix;
+	const char *method_key = (method == NULL || strcmp(method, "*") == 0) ? "*" : method;
+	_hs_route_map_t *routes = NULL;
+	_hs_handler_t handler;
+	int is_new = 0;
 
 	if (hs->route_count >= _HS_MAX_HANDLERS)
 	{
 		return -1;
 	}
-	is_prefix = _hs_is_prefix_path(path, &prefix_len);
-	if (is_prefix)
+	if (!map_try_get(hs->methods, method_key, &routes) || routes == NULL)
 	{
-		prefix_key = (char *)malloc(prefix_len + 1);
-		if (!prefix_key)
+		routes = (_hs_route_map_t *)map_make(const char *, _hs_handler_t);
+		if (!routes)
 		{
 			return -1;
 		}
-		memcpy(prefix_key, path, prefix_len);
-		prefix_key[prefix_len] = '\0';
-		key = prefix_key;
-		map = hs->prefix_routes;
-	}
-	else
-	{
-		key = path;
-		map = hs->exact_routes;
-	}
-	if (method != NULL && strcmp(method, "*") != 0)
-	{
-		method_copy = _hs_strdup(method);
-		if (!method_copy)
+		if (map_add(hs->methods, method_key, routes) == 0)
 		{
-			free(prefix_key);
+			map_unmake(routes);
 			return -1;
 		}
+		is_new = 1;
 	}
-	r = (_hs_route_t *)calloc(1, sizeof(*r));
-	if (!r)
+	handler.fn = fn;
+	handler.user = user;
+	if (map_add(routes, path, handler) == 0)
 	{
-		free(method_copy);
-		free(prefix_key);
-		return -1;
-	}
-	r->method = method_copy;
-	r->fn = fn;
-	r->user = user;
-	r->order = (size_t)hs->route_count;
-	(void)map_try_get(map, key, &head);
-	if (head != NULL)
-	{
-		tail = head;
-		while (tail->next != NULL)
+		if (is_new)
 		{
-			tail = tail->next;
+			(void)map_remove(hs->methods, method_key);
+			map_unmake(routes);
 		}
-		tail->next = r;
-	}
-	else if (map_add(map, key, r) == 0)
-	{
-		free(r->method);
-		free(r);
-		free(prefix_key);
 		return -1;
 	}
-	/* map_add 内部可能 resize，map 变量已被宏更新，必须写回服务器字段 */
-	if (is_prefix)
+	/* 内层 map_add 可能 resize 改变 routes 指针，写回外层方法 map */
+	if (map_add(hs->methods, method_key, routes) == 0)
 	{
-		hs->prefix_routes = map;
+		return -1;
 	}
-	else
-	{
-		hs->exact_routes = map;
-	}
-	free(prefix_key);
 	hs->route_count++;
 	return 0;
 }
@@ -1149,10 +1109,10 @@ static void _hs_handle_conn(hs_server_t *hs, intptr_t fd)
 		}
 	}
 	{
-		_hs_route_t *route = _hs_find_route(hs, req.method, req.path);
-		if (route != NULL)
+		_hs_handler_t handler;
+		if (_hs_find_handler(hs, req.method, req.path, &handler))
 		{
-			route->fn(c, &req, route->user);
+			handler.fn(c, &req, handler.user);
 			_hs_close_conn_if_needed(c);
 			return;
 		}

@@ -22,14 +22,19 @@
  *   Transfer-Encoding: chunked 与 Expect: 100-continue。畸形请求行/头、头超限、body 超限、非法或
  *   多个 Content-Length 等解析失败：库自动回 400 Bad Request（Content-Type: text/plain，
  *   body 为 "bad request\n"）并 close，不调用中间件和 handler。
- * - 连接流程：accept → 读取/解析请求 → 中间件链（按注册顺序）→ 路由 handler（先注册先命中）→ close。
- *   路由都不命中：库自动回 404 Not Found（Content-Type: text/plain，body 为 "not found\n"）后 close。
+ * - 连接流程：accept → 读取/解析请求 → 中间件链（按注册顺序）→ 路由 handler → close。
+ *   路由按方法分 map（一个 method 一个 map；method 为 NULL 或 "*" 合并到任意方法 map）：先查请求方法
+ *   自己的 map，未命中再查任意方法 map；同一方法 map 内先按完整 path 精确查，未命中再扫末尾单独 '*' 的
+ *   前缀键（多个前缀命中取最长前缀）。路由都不命中：库自动回 404 Not Found（Content-Type: text/plain，
+ *   body 为 "not found\n"）后 close。
  *   中间件返回非 0 拦截：不再调用后续中间件和 handler，随后 close；中间件应在返回前自行 hs_respond，
  *   否则客户端收到空连接关闭。handler 返回后库 close（成功 hs_takeover 除外）。
  * - 单线程串行：hs_run() 同一时刻只处理一个连接，处理完才 accept 下一个；不提供并发/线程安全。
  *   请求读取与 handler 执行期间不检查 exitflag；无读超时，慢客户端会阻塞后续连接。
  * - 注册表：路由/中间件必须在 hs_run() 之前注册完（运行中只读、无锁；运行中再注册属未定义行为）。
- *   每服务器最多 64 条路由、16 个中间件；method/path 在注册时由库拷贝保存（调用方字符串可释放）；
+ *   每服务器最多 64 条路由（按成功调用 hs_add_handler 次数计）、16 个中间件；method/path 在注册时由库
+ *   拷贝保存（调用方字符串可释放）；路由按方法分 map，每个 method（NULL/"*" 合并）对应一个
+ *   map(path → handler)：同一方法 map 内重复注册同一 path 由 map 覆盖（后注册生效）。
  *   表满或内存不足返回 -1。
  * - 内存/合法性：除明确注明可为 NULL 的参数外，句柄/指针参数不得为 NULL，未设防（传 NULL 会崩溃）。
  *   hs_request_t 内的字符串指针归库所有，只在当前中间件/handler 调用期间有效；需要保存请自行拷贝。
@@ -109,14 +114,16 @@ void hs_destroy(hs_server_t *hs);
 /**
  * @brief 注册路由
  * @param hs 服务器句柄
- * @param method HTTP 方法（按原文区分大小写比较）；NULL 或 "*" 表示任意方法
+ * @param method HTTP 方法（按原文区分大小写比较）；NULL 或 "*" 表示任意方法（合并为一个任意方法 map）
  * @param path 路径；须非空且以 '/' 开头。全等匹配；末尾单独 '*' 表示前缀匹配：去掉末尾一个 '*'
  *             后，请求 path 以该前缀开头即命中（'*' 匹配任意字符含空串，如 "/api/" 末尾加 '*'
  *             可匹配 "/api/" 开头任意路径，包括 "/api/" 本身）
  * @param fn 处理函数（不得为 NULL，未设防）
  * @param user 透传给处理函数的用户指针（可为 NULL）
  * @return 0 成功；-1 表满或内存不足（每服务器最多 64 条路由）
- * @note 先注册先命中，不做路径特异性排序；method/path 注册时由库拷贝保存，调用方可立即释放原字符串。
+ * @note 每个方法一个 map（key=path 原文，value=handler）；同一 method+path 重复注册由 map 覆盖，后注册生效。
+ *       请求查找：先请求方法自己的 map，未命中再任意方法 map；同一方法内精确 path 优先于前缀匹配，
+ *       多个前缀命中取最长前缀。method/path 注册时由库拷贝保存，调用方可立即释放原字符串。
  *       须在 hs_run() 之前调用；hs/path/fn 不得为 NULL（未设防，不做参数检查）。
  */
 int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user);

@@ -325,6 +325,20 @@ static void on_second(hs_conn_t *c, const hs_request_t *req, void *user)
 	hs_respond(c, 200, "text/plain", "second", 6);
 }
 
+static void on_same_get(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)user;
+	(void)req;
+	hs_respond(c, 200, "text/plain", "same-get", 8);
+}
+
+static void on_same_post(hs_conn_t *c, const hs_request_t *req, void *user)
+{
+	(void)user;
+	(void)req;
+	hs_respond(c, 200, "text/plain", "same-post", 9);
+}
+
 static void on_copy(hs_conn_t *c, const hs_request_t *req, void *user)
 {
 	(void)user;
@@ -450,6 +464,8 @@ static void test_routes_and_responses(void)
 	CHECK(hs_add_handler(hs, "GET", "/assets/*", on_prefix, NULL) == 0, "add /assets/*");
 	CHECK(hs_add_handler(hs, "GET", "/dup", on_first, NULL) == 0, "add /dup first");
 	CHECK(hs_add_handler(hs, "GET", "/dup", on_second, NULL) == 0, "add /dup second");
+	CHECK(hs_add_handler(hs, "GET", "/same", on_same_get, NULL) == 0, "add GET /same");
+	CHECK(hs_add_handler(hs, "POST", "/same", on_same_post, NULL) == 0, "add POST /same");
 	strcpy(method_buf, "GET");
 	strcpy(path_buf, "/copy");
 	CHECK(hs_add_handler(hs, method_buf, path_buf, on_copy, NULL) == 0, "add /copy");
@@ -496,8 +512,18 @@ static void test_routes_and_responses(void)
 
 	rl = snprintf(req, sizeof(req), "GET /dup HTTP/1.1\r\nHost: t\r\n\r\n");
 	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
-	CHECK(n > 0 && body_equals(resp, n, "first", 5), "duplicate route first wins");
-	CHECK(g_second_hits == 0, "second duplicate route not called");
+	CHECK(n > 0 && body_equals(resp, n, "second", 6), "duplicate route last wins (map overwrite)");
+	CHECK(g_second_hits == 1, "second duplicate handler called");
+
+	n = http_get(port, "/same", resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "same-get", 8), "same path GET map");
+	rl = snprintf(req, sizeof(req), "POST /same HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && body_equals(resp, n, "same-post", 9), "same path POST separate method map");
+
+	rl = snprintf(req, sizeof(req), "POST /assets/a HTTP/1.1\r\nHost: t\r\n\r\n");
+	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
+	CHECK(n > 0 && strstr(resp, "HTTP/1.1 404 Not Found\r\n") != NULL, "prefix route only in GET map");
 
 	rl = snprintf(req, sizeof(req), "GET /copy HTTP/1.1\r\nHost: t\r\n\r\n");
 	n = http_request(port, req, (size_t)rl, resp, sizeof(resp));
