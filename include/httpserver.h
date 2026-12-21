@@ -11,7 +11,7 @@
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
- * @version : 1.3.0
+ * @version : 1.4.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
@@ -19,6 +19,7 @@
  * - 2026.12.21 请求/body/pending 改为 cbase array 动态扩容（去掉 4096 上限）；支持 chunked 请求体；
  *   新增 hs_send_head_chunked + hs_send_end 流式响应（SSE）；去掉路由 64 / 中间件 16 固定条数上限
  * - 2026.12.21 增加 hs_add_static 静态文件映射（GET/HEAD、MIME、目录 index.html、路径穿越防护）
+ * - 2026.12.21 hs_add_handler 重命名为 hs_handle（handler 是路由覆盖注册，避免 add/remove 歧义）
  *
  * 协议与处理契约：
  * - 单请求语义：每连接只解析一个请求，处理完 handler 后 close（响应头一般带 Connection: close；
@@ -112,7 +113,7 @@ typedef int (*hs_midware_fn)(hs_conn_t *c, const hs_request_t *req, void *user);
  * @brief 路由处理器：method+path 命中后调用
  * @param c 连接句柄
  * @param req 已解析请求（只在本次调用期间有效）
- * @param user hs_add_handler 注册时传入的用户指针（可为 NULL）
+ * @param user hs_handle 注册时传入的用户指针（可为 NULL）
  * @note 返回后库 close 连接（handler 内 hs_takeover 成功则库不再 close/读写）。
  *       未发任何响应就返回则客户端收到空连接关闭；不要保存 req 内指针。
  */
@@ -184,7 +185,7 @@ void hs_destroy(hs_server_t *hs);
  *       method/path 注册时由库拷贝保存，调用方可立即释放原字符串。
  *       须在 hs_run() 之前调用；hs/path/fn 不得为 NULL（未设防，不做参数检查）。
  */
-int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user);
+int hs_handle(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user);
 
 /**
  * @brief 追加中间件（先注册先执行，解析成功的每个请求都过）

@@ -5,7 +5,7 @@
  *          全文件阻塞写法；在 cogo 协程 + netio hook 下阻塞 socket 自动挂起 = 异步，本文件不感知。
  * @author : codeofcc
  * @email :
- * @version : 1.3.0
+ * @version : 1.4.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21（从 mediaserver/c server_http.c 抽出的通用接入层）
@@ -13,6 +13,7 @@
  * - 2026.12.21 请求/body/pending 改 cbase array 动态扩容（去 4096 上限）；支持 chunked 请求体；
  *   新增 hs_send_head_chunked + hs_send_end 流式响应；去掉路由/中间件/活跃连接固定上限
  * - 2026.12.21 增加 hs_add_static 静态文件映射（GET/HEAD、MIME、index.html、路径穿越防护）
+ * - 2026.12.21 hs_add_handler 重命名为 hs_handle
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -1458,7 +1459,7 @@ int hs_port(const hs_server_t *hs)
 	return hs->port;
 }
 
-int hs_add_handler(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
+int hs_handle(hs_server_t *hs, const char *method, const char *path, hs_handler_fn fn, void *user)
 {
 	_hs_handler_t handler;
 	_hs_route_map_t *routes = NULL;
@@ -1966,19 +1967,19 @@ int hs_add_static(hs_server_t *hs, const char *url_path, const char *file_dir)
 	{
 		return -1;
 	}
-	if (hs_add_handler(hs, "GET", ctx->prefix, _hs_static_handler, ctx) != 0)
+	if (hs_handle(hs, "GET", ctx->prefix, _hs_static_handler, ctx) != 0)
 	{
 		rc = -1;
 	}
-	if (hs_add_handler(hs, "GET", prefix_key, _hs_static_handler, ctx) != 0)
+	if (hs_handle(hs, "GET", prefix_key, _hs_static_handler, ctx) != 0)
 	{
 		rc = -1;
 	}
-	if (hs_add_handler(hs, "HEAD", ctx->prefix, _hs_static_handler, ctx) != 0)
+	if (hs_handle(hs, "HEAD", ctx->prefix, _hs_static_handler, ctx) != 0)
 	{
 		rc = -1;
 	}
-	if (hs_add_handler(hs, "HEAD", prefix_key, _hs_static_handler, ctx) != 0)
+	if (hs_handle(hs, "HEAD", prefix_key, _hs_static_handler, ctx) != 0)
 	{
 		rc = -1;
 	}

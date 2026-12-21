@@ -4,13 +4,14 @@
  * @brief : httpserver 模块测试（绑定/路由/中间件/解析/响应/接管/动态缓冲/流式/exitflag 退出）
  * @author : codeofcc
  * @email :
- * @version : 1.3.0
+ * @version : 1.4.0
  * @date : 2026/12/21
  * @note 修改记录:
  * - 初始化版本 2026.12.21
  * - 2026.12.21 增加 hs_set_spawn 并发任务/调度失败/退出排空测试
  * - 2026.12.21 去掉 4096 上限与 64 连接上限：增加大请求/大 header/chunked 请求/SSE 流式响应/大 pending 测试
  * - 2026.12.21 增加 hs_add_static 静态文件测试（MIME/HEAD/index.html/路径穿越/前缀优先级）
+ * - 2026.12.21 hs_add_handler 重命名为 hs_handle
  **********************************************************************************************************************/
 #if defined(_MSC_VER)
 #ifndef _CRT_SECURE_NO_WARNINGS
@@ -716,7 +717,7 @@ static void test_create_and_limits(void)
 	{
 		char path[32];
 		snprintf(path, sizeof(path), "/cap%d", i);
-		if (hs_add_handler(hs, "GET", path, on_dummy, NULL) != 0)
+		if (hs_handle(hs, "GET", path, on_dummy, NULL) != 0)
 		{
 			ok = 0;
 		}
@@ -758,31 +759,31 @@ static void test_routes_and_responses(void)
 	}
 	port = hs_port(hs);
 	CHECK(port > 0, "routes server port");
-	CHECK(hs_add_handler(hs, "GET", "/hello", on_hello, NULL) == 0, "add /hello");
-	CHECK(hs_add_handler(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo");
-	CHECK(hs_add_handler(hs, "GET", "/json", on_json, NULL) == 0, "add /json");
-	CHECK(hs_add_handler(hs, "GET", "/chunk", on_chunk, NULL) == 0, "add /chunk");
-	CHECK(hs_add_handler(hs, "GET", "/double", on_double, NULL) == 0, "add /double");
-	CHECK(hs_add_handler(hs, "GET", "/octet", on_octet, NULL) == 0, "add /octet");
-	CHECK(hs_add_handler(hs, NULL, "/any", on_any, NULL) == 0, "add /any (any method)");
-	CHECK(hs_add_handler(hs, "GET", "/assets/*", on_prefix, NULL) == 0, "add /assets/*");
-	CHECK(hs_add_handler(hs, "GET", "/dup", on_first, NULL) == 0, "add /dup first");
-	CHECK(hs_add_handler(hs, "GET", "/dup", on_second, NULL) == 0, "add /dup second");
-	CHECK(hs_add_handler(hs, "GET", "/same", on_same_get, NULL) == 0, "add GET /same");
-	CHECK(hs_add_handler(hs, "POST", "/same", on_same_post, NULL) == 0, "add POST /same");
+	CHECK(hs_handle(hs, "GET", "/hello", on_hello, NULL) == 0, "add /hello");
+	CHECK(hs_handle(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo");
+	CHECK(hs_handle(hs, "GET", "/json", on_json, NULL) == 0, "add /json");
+	CHECK(hs_handle(hs, "GET", "/chunk", on_chunk, NULL) == 0, "add /chunk");
+	CHECK(hs_handle(hs, "GET", "/double", on_double, NULL) == 0, "add /double");
+	CHECK(hs_handle(hs, "GET", "/octet", on_octet, NULL) == 0, "add /octet");
+	CHECK(hs_handle(hs, NULL, "/any", on_any, NULL) == 0, "add /any (any method)");
+	CHECK(hs_handle(hs, "GET", "/assets/*", on_prefix, NULL) == 0, "add /assets/*");
+	CHECK(hs_handle(hs, "GET", "/dup", on_first, NULL) == 0, "add /dup first");
+	CHECK(hs_handle(hs, "GET", "/dup", on_second, NULL) == 0, "add /dup second");
+	CHECK(hs_handle(hs, "GET", "/same", on_same_get, NULL) == 0, "add GET /same");
+	CHECK(hs_handle(hs, "POST", "/same", on_same_post, NULL) == 0, "add POST /same");
 	strcpy(method_buf, "GET");
 	strcpy(path_buf, "/copy");
-	CHECK(hs_add_handler(hs, method_buf, path_buf, on_copy, NULL) == 0, "add /copy");
+	CHECK(hs_handle(hs, method_buf, path_buf, on_copy, NULL) == 0, "add /copy");
 	strcpy(method_buf, "PROPFIND");
 	strcpy(path_buf, "/prop");
-	CHECK(hs_add_handler(hs, method_buf, path_buf, on_ext, NULL) == 0, "add extension PROPFIND /prop");
-	CHECK(hs_add_handler(hs, "PROPFIND", "/prop2", on_ext, NULL) == 0, "add PROPFIND /prop2");
-	CHECK(hs_add_handler(hs, "PROPFIND", "/prop3", on_ext, NULL) == 0, "add PROPFIND /prop3");
-	CHECK(hs_add_handler(hs, "PROPFIND", "/prop4", on_ext, NULL) == 0, "add PROPFIND /prop4 (inner map resize)");
-	CHECK(hs_add_handler(hs, "QUERY", "/q", on_ext, NULL) == 0, "add extension QUERY /q");
-	CHECK(hs_add_handler(hs, "MKCOL", "/m", on_ext, NULL) == 0, "add extension MKCOL /m");
-	CHECK(hs_add_handler(hs, "SEARCH", "/s", on_ext, NULL) == 0, "add extension SEARCH /s (outer map resize)");
-	CHECK(hs_add_handler(hs, "PATCH", "/patch", on_ext, NULL) == 0, "add common PATCH /patch");
+	CHECK(hs_handle(hs, method_buf, path_buf, on_ext, NULL) == 0, "add extension PROPFIND /prop");
+	CHECK(hs_handle(hs, "PROPFIND", "/prop2", on_ext, NULL) == 0, "add PROPFIND /prop2");
+	CHECK(hs_handle(hs, "PROPFIND", "/prop3", on_ext, NULL) == 0, "add PROPFIND /prop3");
+	CHECK(hs_handle(hs, "PROPFIND", "/prop4", on_ext, NULL) == 0, "add PROPFIND /prop4 (inner map resize)");
+	CHECK(hs_handle(hs, "QUERY", "/q", on_ext, NULL) == 0, "add extension QUERY /q");
+	CHECK(hs_handle(hs, "MKCOL", "/m", on_ext, NULL) == 0, "add extension MKCOL /m");
+	CHECK(hs_handle(hs, "SEARCH", "/s", on_ext, NULL) == 0, "add extension SEARCH /s (outer map resize)");
+	CHECK(hs_handle(hs, "PATCH", "/patch", on_ext, NULL) == 0, "add common PATCH /patch");
 	strcpy(method_buf, "XXX");
 	strcpy(path_buf, "/mutated");
 	CHECK(memcmp(path_buf, "/mutated", 9) == 0, "mutate original buffers after register");
@@ -954,8 +955,8 @@ static void test_middleware(void)
 	CHECK(port > 0, "middleware server port");
 	CHECK(hs_add_midware(hs, mw_first, NULL) == 0, "add mw first");
 	CHECK(hs_add_midware(hs, mw_second, NULL) == 0, "add mw second");
-	CHECK(hs_add_handler(hs, "GET", "/guard", on_guarded, NULL) == 0, "add /guard");
-	CHECK(hs_add_handler(hs, "GET", "/deny", on_guarded, NULL) == 0, "add /deny");
+	CHECK(hs_handle(hs, "GET", "/guard", on_guarded, NULL) == 0, "add /guard");
+	CHECK(hs_handle(hs, "GET", "/deny", on_guarded, NULL) == 0, "add /deny");
 	srv_start(&ctx, &th, hs);
 
 	g_mw_count = 0;
@@ -1019,7 +1020,7 @@ static void test_bad_requests(void)
 	}
 	port = hs_port(hs);
 	CHECK(port > 0, "bad server port");
-	CHECK(hs_add_handler(hs, "GET", "/ok", on_ok, NULL) == 0, "add /ok");
+	CHECK(hs_handle(hs, "GET", "/ok", on_ok, NULL) == 0, "add /ok");
 	srv_start(&ctx, &th, hs);
 
 	g_ok_hits = 0;
@@ -1140,9 +1141,9 @@ static void test_large_chunked_stream(void)
 	}
 	port = hs_port(hs);
 	CHECK(port > 0, "large server port");
-	CHECK(hs_add_handler(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo(large)");
-	CHECK(hs_add_handler(hs, "POST", "/chunkinfo", on_chunkinfo, NULL) == 0, "add /chunkinfo");
-	CHECK(hs_add_handler(hs, "GET", "/sse", on_sse, NULL) == 0, "add /sse");
+	CHECK(hs_handle(hs, "POST", "/echo", on_echo, NULL) == 0, "add /echo(large)");
+	CHECK(hs_handle(hs, "POST", "/chunkinfo", on_chunkinfo, NULL) == 0, "add /chunkinfo");
+	CHECK(hs_handle(hs, "GET", "/sse", on_sse, NULL) == 0, "add /sse");
 	srv_start(&ctx, &th, hs);
 
 	body = (char *)malloc(big_len);
@@ -1316,7 +1317,7 @@ static void test_takeover(void)
 	}
 	port = hs_port(hs);
 	CHECK(port > 0, "takeover server port");
-	CHECK(hs_add_handler(hs, "GET", "/take", on_takeover, NULL) == 0, "add /take");
+	CHECK(hs_handle(hs, "GET", "/take", on_takeover, NULL) == 0, "add /take");
 	srv_start(&ctx, &th, hs);
 
 	memcpy(req, head, head_len);
@@ -1422,8 +1423,8 @@ static void test_spawn_concurrency(void)
 		return;
 	}
 	port = hs_port(hs);
-	CHECK(hs_add_handler(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow");
-	CHECK(hs_add_handler(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast");
+	CHECK(hs_handle(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow");
+	CHECK(hs_handle(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast");
 	hs_set_spawn(hs, test_spawn, NULL);
 	g_spawn_slow_entered = 0;
 	g_spawn_slow_release = 0;
@@ -1498,7 +1499,7 @@ static void test_spawn_fail(void)
 		return;
 	}
 	port = hs_port(hs);
-	CHECK(hs_add_handler(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast(fail)");
+	CHECK(hs_handle(hs, "GET", "/fast", on_spawn_fast, NULL) == 0, "add /fast(fail)");
 	hs_set_spawn(hs, test_spawn, NULL);
 	mutex_lock(&g_spawn_mtx);
 	g_spawn_fail_next = 1;
@@ -1531,7 +1532,7 @@ static void test_spawn_drain(void)
 		return;
 	}
 	port = hs_port(hs);
-	CHECK(hs_add_handler(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow(drain)");
+	CHECK(hs_handle(hs, "GET", "/slow", on_spawn_slow, NULL) == 0, "add /slow(drain)");
 	hs_set_spawn(hs, test_spawn, NULL);
 	g_spawn_slow_entered = 0;
 	g_spawn_slow_release = 0;

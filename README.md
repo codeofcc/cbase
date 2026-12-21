@@ -236,7 +236,7 @@ int main(void)
     volatile sig_atomic_t stop = 0;
     hs_server_t *hs = hs_create("127.0.0.1", 8080);
     if (!hs) return 1;
-    hs_add_handler(hs, "GET", "/hello", on_hello, NULL);
+    hs_handle(hs, "GET", "/hello", on_hello, NULL);
     hs_run(hs, &stop);      /* 其他线程/信号处理器里置 stop = 1 退出 */
     hs_destroy(hs);
     return 0;
