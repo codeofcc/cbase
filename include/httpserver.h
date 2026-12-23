@@ -7,7 +7,7 @@
  *          可用 hs_set_spawn() 注册连接任务调度器（如 cogo_go 适配器）：accept 后把连接交给独立任务执行，
  *          hs_run() 继续 accept；未注册时保持默认串行行为。
  *          内部 accept 使用短超时轮询（poll（POSIX）/ WSAPoll（Windows）+ 非阻塞 accept），每轮检查 *exitflag；
- *          装上 cogo netio hook（cogo_netio_install，须在 hs_create 之前安装）并在协程里调 hs_run() 时，
+ *          装上 cogo netio hook（cogo_hook_install(COGO_HOOK_TARGET_NET)，须在 hs_create 之前安装）并在协程里调 hs_run() 时，
  *          等待/收发被 hook 挂起（park）到 reactor，不占 OS 线程 → 同一份代码即协程异步。
  * @author : codeofcc
  * @email :
@@ -317,7 +317,7 @@ void hs_set_spawn(hs_server_t *hs, hs_spawn_fn spawn, void *user);
  *       退出延迟 ≤ 约 100ms + 等待所有活跃连接任务结束（所有 fn 返回后返回）。
  *       瞬时 accept 错误（EINTR/ECONNABORTED/EAGAIN 等）继续循环；其他错误同样停止 accept，等待活跃连接
  *       任务结束（如有）后返回。
- *       cogo：须在 hs_create() 之前调用 cogo_netio_install()（socket() 时登记 fd）；在协程里调 hs_run()
+ *       cogo：须在 hs_create() 之前调用 cogo_hook_install(COGO_HOOK_TARGET_NET)（socket() 时登记 fd）；在协程里调 hs_run()
  *       并已装 hook 时，poll/accept/recv/send 等待被 hook 挂起 = 协程异步（零线程）。
  *       配合 hs_set_spawn() 注册基于 cogo_go 的适配器时，每个连接在独立协程中处理，一个连接的等待不会
  *       挡住 accept 和其他连接；多工作线程调度器下不同连接可并行。
