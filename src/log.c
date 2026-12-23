@@ -4,9 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
-#include "thread.h"
 #include <stdint.h>
 #include <signal.h>
+#include <errno.h>
+#include "thread.h"
 #if defined(_WIN32) || defined(_WIN64)
 #include <io.h>
 #include <direct.h>
@@ -15,175 +16,596 @@
 #define MKDIR(path) _mkdir(path)
 #else
 #include <unistd.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <dirent.h>
 #define ACCESS(fileName, accessMode) access(fileName, accessMode)
-#define MKDIR(path) mkdir(path, S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH)
+#define MKDIR(path) mkdir(path, S_IWUSR | S_IRUSR | S_IXUSR | S_IWGRP | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH)
 #endif
+
 #define MAX_PATH_LEN 1024
-static char _logDir[1024] = { 0 }; 	// 日志文件目录，多级目录会自动创建
-static int _maxSize = 1024 * 1024 * 10; // 限制每个日志文件的大小为10MB
-static int _maxBackups = 10;			   // 保留最近的10个日志文件
-static int _logLevel = 4;			   // 保留最近的10个日志文件
-static int _isInit = 0;
-static Mutex _mutex;
-static Thread _thread = 0;
-static char _fileName[1024] = { 0 };
-static FILE* _file = 0;
-static char* _buffer = NULL;
+#define LOG_BUFFER_CAPACITY (256 * 1024)
+#define LOG_FLUSH_INTERVAL_MS 30000ULL
+#define LOG_LINE_STACK 1024
+
+#if defined(_WIN32) || defined(_WIN64)
+typedef HANDLE LogFileHandle;
+#define LOG_FILE_INVALID INVALID_HANDLE_VALUE
+#else
+typedef int LogFileHandle;
+#define LOG_FILE_INVALID (-1)
+#endif
+
+static char _logDir[MAX_PATH_LEN] = { 0 };          // 日志文件目录，多级目录会自动创建
+static int _maxSize = 1024 * 1024 * 10;             // 限制每个日志文件的大小为10MB
+static int _maxBackups = 10;                        // 保留最近的10个日志文件
+static int _logLevel = 4;                           // 默认 warn
+static LogFileHandle _file = LOG_FILE_INVALID;
+static char _fileName[MAX_PATH_LEN + 16] = { 0 };
+static char _buffer[LOG_BUFFER_CAPACITY];
 static size_t _bufferSize = 0;
-static size_t _bufferCapacity = 0;
-static int _writeFailCount = 0;   // 文件连续写失败计数，达 3 次丢弃积压并重建句柄
-static char* getBuffer(size_t len);
-static void returnBuffer(int len);
-static void pushToBuffer(const char* buf, size_t len);
-static int flushBuffer();
+static long long _fileSize = 0;
+static int _writeFailCount = 0;                     // 文件连续写失败计数，达 3 次丢弃积压并关闭句柄
+static unsigned long long _lastFlushMs = 0;
+static Mutex _mutex;
+static LogLockFn _lockFn = NULL;
+static LogLockFn _unlockFn = NULL;
+static void* _lockUser = NULL;
+static int _isInit = 0;
+
 static void _log_flush_atexit(void);
-static TINT writeThread(void* userdata);
+static unsigned long long _log_monotonic_ms(void);
 static time_t getSystemTimeMs(void);
 static void getIso8601Format(char* buf, size_t len, time_t time1, int ms);
 static void getTimeFileFormat(char* buf, size_t len, time_t time1, int ms);
 static time_t timeFileFormatToTimestampMs(const char* filename);
 static int createMultiLevelDir(const char* dir);
 static void cleanDirectory(const char* path);
+static void _log_lock(void);
+static void _log_unlock(void);
+static int _log_flush_locked(void);
+static void _log_close_file_locked(void);
+static void _log_rotate_locked(void);
+static void _log_write_console(const char* data, size_t len);
 
-void LOG_CONFIG(const char* logDir, int maxSize, int maxBackups, const char* logLevel) {
-	if (strcmp(logLevel, "fatal") == 0)         _logLevel = 0;
-	else if (strcmp(logLevel, "panic") == 0)    _logLevel = 1;
-	else if (strcmp(logLevel, "dpanic") == 0) _logLevel = 2;
-	else if (strcmp(logLevel, "error") == 0)    _logLevel = 3;
-	else if (strcmp(logLevel, "warn") == 0)     _logLevel = 4;
-	else if (strcmp(logLevel, "info") == 0)     _logLevel = 5;
-	else if (strcmp(logLevel, "debug") == 0)    _logLevel = 6;
-	strcpy(_logDir, logDir);
-	_maxSize = maxSize;
-	_maxBackups = maxBackups;
-	if (!_isInit)
-	{
-		mutex_create(&_mutex);
-		atexit(_log_flush_atexit);
-		_isInit = 1;
-	}
+#if defined(_WIN32) || defined(_WIN64)
+static INIT_ONCE _initOnce = INIT_ONCE_STATIC_INIT;
+static BOOL CALLBACK _log_init_once(PINIT_ONCE initOnce, PVOID parameter, PVOID* context)
+{
+	(void)initOnce;
+	(void)parameter;
+	(void)context;
+	mutex_create(&_mutex);
+	_lastFlushMs = _log_monotonic_ms();
+	atexit(_log_flush_atexit);
+	_isInit = 1;
+	return TRUE;
+}
+static void _log_ensure_init(void)
+{
+	InitOnceExecuteOnce(&_initOnce, _log_init_once, NULL, NULL);
+}
+#else
+static pthread_once_t _initOnce = PTHREAD_ONCE_INIT;
+static void _log_init_once(void)
+{
+	mutex_create(&_mutex);
+	_lastFlushMs = _log_monotonic_ms();
+	atexit(_log_flush_atexit);
+	_isInit = 1;
+}
+static void _log_ensure_init(void)
+{
+	pthread_once(&_initOnce, _log_init_once);
+}
+#endif
+
+static int _log_level_load(void)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	return (int)InterlockedCompareExchange((volatile LONG*)&_logLevel, 0, 0);
+#else
+	return __atomic_load_n(&_logLevel, __ATOMIC_RELAXED);
+#endif
 }
 
+static void _log_level_store(int level)
+{
+#if defined(_WIN32) || defined(_WIN64)
+	InterlockedExchange((volatile LONG*)&_logLevel, (LONG)level);
+#else
+	__atomic_store_n(&_logLevel, level, __ATOMIC_RELAXED);
+#endif
+}
 
+static void _log_lock(void)
+{
+	if (_lockFn)
+		_lockFn(_lockUser);
+	else
+		mutex_lock(&_mutex);
+}
+
+static void _log_unlock(void)
+{
+	if (_unlockFn)
+		_unlockFn(_lockUser);
+	else
+		mutex_unlock(&_mutex);
+}
+
+void LOG_SET_LOCK(LogLockFn lock, LogLockFn unlock, void* user)
+{
+	_log_ensure_init();
+	_lockFn = lock;
+	_unlockFn = unlock;
+	_lockUser = user;
+}
+
+void LOG_CONFIG(const char* logDir, int maxSize, int maxBackups, const char* logLevel)
+{
+	int level = _log_level_load();
+	if (strcmp(logLevel, "fatal") == 0)
+		level = 0;
+	else if (strcmp(logLevel, "panic") == 0)
+		level = 1;
+	else if (strcmp(logLevel, "dpanic") == 0)
+		level = 2;
+	else if (strcmp(logLevel, "error") == 0)
+		level = 3;
+	else if (strcmp(logLevel, "warn") == 0)
+		level = 4;
+	else if (strcmp(logLevel, "info") == 0)
+		level = 5;
+	else if (strcmp(logLevel, "debug") == 0)
+		level = 6;
+
+	_log_ensure_init();
+	_log_lock();
+	_log_flush_locked();
+	_log_close_file_locked();
+	_writeFailCount = 0;
+	_fileName[0] = 0;
+	snprintf(_logDir, sizeof(_logDir), "%s", logDir);
+	_maxSize = maxSize;
+	_maxBackups = maxBackups;
+	_log_level_store(level);
+	_lastFlushMs = _log_monotonic_ms();
+	_log_unlock();
+}
 
 static void _log_flush_atexit(void)
 {
-	if (!_isInit)
+	if (!_isInit || _bufferSize == 0)
 		return;
-	mutex_lock(&_mutex);
-	flushBuffer();
-	mutex_unlock(&_mutex);
+	_log_lock();
+	_log_flush_locked();
+	_log_unlock();
+}
+
+static void _log_write_console(const char* data, size_t len)
+{
+	if (len == 0)
+		return;
+#if defined(_WIN32) || defined(_WIN64)
+	HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
+	if (h == NULL || h == INVALID_HANDLE_VALUE)
+		return;
+	while (len > 0)
+	{
+		DWORD chunk = len > 0x7FFFFFFF ? 0x7FFF0000 : (DWORD)len;
+		DWORD written = 0;
+		if (!WriteFile(h, data, chunk, &written, NULL) || written == 0)
+			return;
+		data += written;
+		len -= written;
+	}
+#else
+	while (len > 0)
+	{
+		ssize_t n = write(STDOUT_FILENO, data, len);
+		if (n < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			return;
+		}
+		if (n == 0)
+			return;
+		data += n;
+		len -= (size_t)n;
+	}
+#endif
+}
+
+#if defined(_WIN32) || defined(_WIN64)
+static int _log_file_open(const char* fileName)
+{
+	HANDLE h = CreateFileA(fileName, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+		NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return -1;
+	_file = h;
+	LARGE_INTEGER sz;
+	if (GetFileSizeEx(h, &sz))
+		_fileSize = (long long)sz.QuadPart;
+	else
+		_fileSize = 0;
+	return 0;
+}
+
+static void _log_file_close(void)
+{
+	if (_file != INVALID_HANDLE_VALUE)
+	{
+		CloseHandle(_file);
+		_file = INVALID_HANDLE_VALUE;
+	}
+}
+
+static int _log_file_write(const char* data, size_t len, size_t* done)
+{
+	size_t off = 0;
+	DWORD written = 0;
+	while (off < len)
+	{
+		DWORD chunk = (len - off) > 0x7FFFFFFF ? 0x7FFF0000 : (DWORD)(len - off);
+		if (!WriteFile(_file, data + off, chunk, &written, NULL) || written == 0)
+		{
+			*done = off;
+			return -1;
+		}
+		off += written;
+	}
+	*done = off;
+	return 0;
+}
+#else
+static int _log_file_open(const char* fileName)
+{
+	int fd = open(fileName, O_WRONLY | O_CREAT | O_APPEND, 0666);
+	if (fd < 0)
+		return -1;
+	_file = fd;
+	off_t sz = lseek(fd, 0, SEEK_END);
+	_fileSize = sz >= 0 ? (long long)sz : 0;
+	return 0;
+}
+
+static void _log_file_close(void)
+{
+	if (_file != -1)
+	{
+		close(_file);
+		_file = -1;
+	}
+}
+
+static int _log_file_write(const char* data, size_t len, size_t* done)
+{
+	size_t off = 0;
+	while (off < len)
+	{
+		ssize_t n = write(_file, data + off, len - off);
+		if (n < 0)
+		{
+			if (errno == EINTR)
+				continue;
+			*done = off;
+			return -1;
+		}
+		if (n == 0)
+		{
+			*done = off;
+			return -1;
+		}
+		off += (size_t)n;
+	}
+	*done = off;
+	return 0;
+}
+#endif
+
+static void _log_close_file_locked(void)
+{
+	_log_file_close();
+	_fileSize = 0;
+}
+
+static int _log_ensure_file_locked(void)
+{
+	if (_file != LOG_FILE_INVALID)
+		return 0;
+	if (!_fileName[0])
+	{
+		snprintf(_fileName, sizeof(_fileName), "%slog.txt", _logDir);
+		if (createMultiLevelDir(_fileName) != 0)
+			return -1;
+	}
+	return _log_file_open(_fileName);
+}
+
+static void _log_rotate_locked(void)
+{
+	_log_file_close();
+	_fileSize = 0;
+	char str[128];
+	char newFileName[1280];
+	time_t stampMs = getSystemTimeMs();
+	for (int i = 0; i < 10000; ++i)
+	{
+		getTimeFileFormat(str, sizeof(str), stampMs / 1000, (int)(stampMs % 1000));
+		snprintf(newFileName, sizeof(newFileName), "%s%s.txt", _logDir, str);
+		if (ACCESS(newFileName, 0) != 0)
+			break;
+		++stampMs;
+	}
+	if (rename(_fileName, newFileName) != 0)
+	{
+		char msg[1400];
+		int n = snprintf(msg, sizeof(msg), "Renamed failed %s.\n", newFileName);
+		if (n > 0)
+			_log_write_console(msg, (size_t)n);
+	}
+	_fileName[0] = 0;
+	cleanDirectory(_logDir);
+}
+
+static int _log_flush_locked(void)
+{
+	if (_bufferSize == 0)
+		return 0;
+
+	_log_write_console(_buffer, _bufferSize);
+	if (_log_ensure_file_locked() != 0)
+	{
+		if (++_writeFailCount >= 3)
+		{
+			_writeFailCount = 0;
+			_bufferSize = 0;
+			_log_file_close();
+			_fileSize = 0;
+			_fileName[0] = 0;
+		}
+		_lastFlushMs = _log_monotonic_ms();
+		return -1;
+	}
+
+	size_t done = 0;
+	if (_log_file_write(_buffer, _bufferSize, &done) != 0)
+	{
+		_fileSize += (long long)done;
+		if (++_writeFailCount >= 3)
+		{
+			_writeFailCount = 0;
+			_bufferSize = 0;
+			_log_file_close();
+			_fileSize = 0;
+			_fileName[0] = 0;
+		}
+		else if (done > 0)
+		{
+			memmove(_buffer, _buffer + done, _bufferSize - done);
+			_bufferSize -= done;
+		}
+		_lastFlushMs = _log_monotonic_ms();
+		return -1;
+	}
+
+	_fileSize += (long long)done;
+	_writeFailCount = 0;
+	_bufferSize = 0;
+	if (_maxSize > 0 && _fileSize >= (long long)_maxSize)
+		_log_rotate_locked();
+	_lastFlushMs = _log_monotonic_ms();
+	return 0;
+}
+
+static void _log_direct_write_locked(const char* data, size_t len)
+{
+	_log_write_console(data, len);
+	if (_log_ensure_file_locked() != 0)
+	{
+		if (++_writeFailCount >= 3)
+		{
+			_writeFailCount = 0;
+			_log_file_close();
+			_fileSize = 0;
+			_fileName[0] = 0;
+		}
+		return;
+	}
+	size_t done = 0;
+	if (_log_file_write(data, len, &done) != 0)
+	{
+		_fileSize += (long long)done;
+		if (++_writeFailCount >= 3)
+		{
+			_writeFailCount = 0;
+			_log_file_close();
+			_fileSize = 0;
+			_fileName[0] = 0;
+		}
+		return;
+	}
+	_fileSize += (long long)done;
+	_writeFailCount = 0;
+	if (_maxSize > 0 && _fileSize >= (long long)_maxSize)
+		_log_rotate_locked();
+}
+
+static int _log_timeout_due(void)
+{
+	return _log_monotonic_ms() - _lastFlushMs >= LOG_FLUSH_INTERVAL_MS;
+}
+
+static void _log_write_locked(const char* data, size_t len, int level)
+{
+	if (len > LOG_BUFFER_CAPACITY)
+	{
+		_log_flush_locked();
+		_log_direct_write_locked(data, len);
+		return;
+	}
+	if (_bufferSize + len > LOG_BUFFER_CAPACITY)
+		_log_flush_locked();
+	if (_bufferSize + len > LOG_BUFFER_CAPACITY)
+		return;
+	memcpy(_buffer + _bufferSize, data, len);
+	_bufferSize += len;
+	if (level <= 3 || _log_timeout_due())
+		_log_flush_locked();
+}
+
+typedef struct _LogLine
+{
+	char stack[LOG_LINE_STACK];
+	char* data;
+	size_t len;
+	size_t cap;
+} LogLine;
+
+static void _log_line_init(LogLine* line)
+{
+	line->data = line->stack;
+	line->len = 0;
+	line->cap = sizeof(line->stack);
+}
+
+static void _log_line_release(LogLine* line)
+{
+	if (line->data != line->stack)
+		free(line->data);
+	line->data = line->stack;
+	line->len = 0;
+	line->cap = sizeof(line->stack);
+}
+
+static int _log_line_append(LogLine* line, const char* data, size_t len)
+{
+	if (len == 0)
+		return 0;
+	if (len > SIZE_MAX - line->len)
+		return -1;
+	if (line->len + len > line->cap)
+	{
+		size_t cap = line->cap;
+		while (cap < line->len + len)
+		{
+			if (cap > SIZE_MAX / 2)
+			{
+				cap = line->len + len;
+				break;
+			}
+			cap *= 2;
+		}
+		char* buf;
+		if (line->data == line->stack)
+		{
+			buf = (char*)malloc(cap);
+			if (!buf)
+				return -1;
+			memcpy(buf, line->stack, line->len);
+		}
+		else
+		{
+			buf = (char*)realloc(line->data, cap);
+			if (!buf)
+				return -1;
+		}
+		line->data = buf;
+		line->cap = cap;
+	}
+	memcpy(line->data + line->len, data, len);
+	line->len += len;
+	return 0;
+}
+
+static int _log_line_append_cstr(LogLine* line, const char* str)
+{
+	return _log_line_append(line, str, strlen(str));
+}
+
+static int _log_line_append_message(LogLine* line, const char* log, va_list ap)
+{
+	va_list copy;
+	va_copy(copy, ap);
+	char stackBuf[512];
+	int ret = vsnprintf(stackBuf, sizeof(stackBuf), log, ap);
+	if (ret < 0)
+	{
+		va_end(copy);
+		return -1;
+	}
+	if ((size_t)ret < sizeof(stackBuf))
+	{
+		int rc = _log_line_append(line, stackBuf, (size_t)ret);
+		va_end(copy);
+		return rc;
+	}
+	char* big = (char*)malloc((size_t)ret + 1);
+	if (big)
+	{
+		vsnprintf(big, (size_t)ret + 1, log, copy);
+		int rc = _log_line_append(line, big, (size_t)ret);
+		free(big);
+		va_end(copy);
+		return rc;
+	}
+	va_end(copy);
+	return _log_line_append(line, stackBuf, sizeof(stackBuf) - 1);
 }
 
 void _log(const char* file, int line, const char* funcName, int level, const char* label, const char* log, ...)
 {
-	char str[128];
-	size_t total_len = 0; // 用于累计字符串总长度
-
-	if (!_isInit)
-	{
-		mutex_create(&_mutex);
-		_isInit = 1;
-	}
-
-	mutex_lock(&_mutex);
-
-	// 等级过滤前置：被过滤的消息零开销返回（不格式化、不进缓冲、不漏 stdout）
-	if (level > _logLevel)
-	{
-		mutex_unlock(&_mutex);
+	_log_ensure_init();
+	if (level > _log_level_load())
 		return;
-	}
 
-	time_t time = getSystemTimeMs();
+	char timestamp[128];
+	char num[64];
+	time_t now = getSystemTimeMs();
+	getIso8601Format(timestamp, sizeof(timestamp), now / 1000, (int)(now % 1000));
 
-	// 1. 时间戳部分
-	getIso8601Format(str, 128, time / 1000, time % 1000);
-	total_len += strlen(str);
-	pushToBuffer(str, strlen(str));
+	LogLine out;
+	_log_line_init(&out);
+	_log_line_append_cstr(&out, timestamp);
+	_log_line_append(&out, " ", 1);
+	_log_line_append_cstr(&out, label);
+	_log_line_append(&out, " ", 1);
+	_log_line_append_cstr(&out, file);
+	_log_line_append(&out, ":", 1);
+	snprintf(num, sizeof(num), "%d", line);
+	_log_line_append_cstr(&out, num);
+	_log_line_append(&out, " ", 1);
+	_log_line_append(&out, "<", 1);
+	snprintf(num, sizeof(num), "%lld", (long long)thread_self_id());
+	_log_line_append_cstr(&out, num);
+	_log_line_append(&out, "> ", 2);
+	_log_line_append_cstr(&out, funcName);
+	_log_line_append(&out, " ", 1);
 
-	// 2. 空格
-	total_len += 1;
-	pushToBuffer(" ", 1);
-
-	// 3. 标签部分
-	total_len += strlen(label);
-	pushToBuffer(label, strlen(label));
-
-	// 4. 空格
-	total_len += 1;
-	pushToBuffer(" ", 1);
-
-	// 5. 文件名部分
-	total_len += strlen(file);
-	pushToBuffer(file, strlen(file));
-
-	// 6. 冒号
-	total_len += 1;
-	pushToBuffer(":", 1);
-
-	// 7. 行号部分
-	snprintf(str, sizeof(str), "%d", line);
-	total_len += strlen(str);
-	pushToBuffer(str, strlen(str));
-
-	// 8. 空格
-	total_len += 1;
-	pushToBuffer(" ", 1);
-
-	// 9. 线程ID部分
-	snprintf(str, sizeof(str), "%lld", (long long)thread_self_id());
-	total_len += 1; // "<"
-	pushToBuffer("<", 1);
-
-	total_len += strlen(str);
-	pushToBuffer(str, strlen(str));
-
-	total_len += 2; // "> "
-	pushToBuffer("> ", 2);
-
-	// 10. 函数名部分
-	total_len += strlen(funcName);
-	pushToBuffer(funcName, strlen(funcName));
-
-	// 11. 空格
-	total_len += 1;
-	pushToBuffer(" ", 1);
-
-	// 12. 格式化日志内容部分
 	va_list valist;
 	va_start(valist, log);
-
-	char* buf = getBuffer(512);
-	int ret = vsnprintf(buf, 512, log, valist);
-
-	if (ret < 512)
-	{
-		total_len += ret; // 累加实际格式化长度
-		returnBuffer(512 - ret);
-	}
-	else
-	{
-		total_len += ret; // 累加实际格式化长度（ret==512 时 vsnprintf 已截断，需完整重写）
-		buf = getBuffer(ret + 1 - 512);
-		vsnprintf(buf, ret + 1, log, valist);
-	}
-
+	int ret = _log_line_append_message(&out, log, valist);
 	va_end(valist);
+	if (ret != 0)
+	{
+		_log_line_release(&out);
+		return;
+	}
+	_log_line_append(&out, "\r\n", 2);
 
-	// 13. 换行符
-	total_len += 2;
-	pushToBuffer("\r\n", 2);
+	_log_lock();
+	_log_write_locked(out.data, out.len, level);
+	_log_unlock();
+	_log_line_release(&out);
 
 	if (level <= 3)
 	{
-		flushBuffer();
-		mutex_unlock(&_mutex);
-
-		switch (level) {
+		switch (level)
+		{
 		case 0:
 			exit(1);
 			break;
@@ -196,158 +618,60 @@ void _log(const char* file, int line, const char* funcName, int level, const cha
 			break;
 #endif
 		}
-		return;
 	}
+}
 
-	if (!_thread)
-	{
-		if (thread_create(&_thread, writeThread, NULL) == 0)
-		{
-			thread_detach(_thread);
-		}
-	}
-
-	mutex_unlock(&_mutex);
-}
-static TINT writeThread(void* userdata)
+static unsigned long long _log_monotonic_ms(void)
 {
-	int ret = 0;
-	do
-	{
-		for (int i = 0; i < 30 * 4; i++)
-		{
-			mutex_lock(&_mutex);
-			ret = flushBuffer();
-			mutex_unlock(&_mutex);
-			thread_sleep(33);
-		}
-	} while (ret > 0);
-	mutex_lock(&_mutex);
-	_thread = 0;
-	mutex_unlock(&_mutex);
-	return 0;
-}
-static char* getBuffer(size_t len)
-{
-	char* buf;
-	size_t leftSize = _bufferCapacity - _bufferSize;
-	if (leftSize < len)
-	{
-		_bufferCapacity = _bufferCapacity + len * 2 - leftSize;
-		_buffer = realloc(_buffer, _bufferCapacity + 4);
-	}
-	buf = _buffer + _bufferSize;
-	_bufferSize += len;
-	return buf;
-}
-static void returnBuffer(int len)
-{
-	_bufferSize -= len;
-}
-static void pushToBuffer(const char* buf, size_t len)
-{
-	memcpy(getBuffer(len), buf, len);
-}
-static int flushBuffer()
-{
-	size_t size = 0;
-	if (!_fileName[0])
-	{
-		snprintf(_fileName, sizeof(_fileName), "%slog.txt", _logDir);
-		createMultiLevelDir(_fileName);
-		if (!_file)
-		{
-			_file = fopen(_fileName, "ab+");
-		}
-	}
-	if (_buffer != NULL && _bufferSize > 0)
-	{
-		size = _bufferSize;
-		if (_file)
-		{
-			int ret;
-			char* pBuf = _buffer;
-			_buffer[_bufferSize] = 0;
-			printf("%s", _buffer);
-			do
-			{
-				ret = (int)fwrite(pBuf, sizeof(char), _bufferSize, _file);
-				if (ret <= 0)
-				{
-					printf("Fail to write file: %s .error code:%d\n", _fileName, ret);
-					/* 连续失败 3 次（磁盘满/句柄失效）：丢弃积压防止内存无限增长，
-					 * 并置空句柄让下次 flush 重建文件 */
-					if (++_writeFailCount >= 3)
-					{
-						_writeFailCount = 0;
-						_bufferSize = 0;
-						fclose(_file);
-						_file = NULL;
-						_fileName[0] = 0;
-					}
-					break;
-				}
-				_writeFailCount = 0;
-				pBuf += ret;
-				_bufferSize -= ret;
-			} while (_bufferSize);
-			fflush(_file);
-			long size = ftell(_file);
-			if (size >= _maxSize)
-			{
-				cleanDirectory(_logDir);
-				fclose(_file);
-				char str[128];
-				char newFileName[1024];
-				time_t time = getSystemTimeMs();
-				getTimeFileFormat(str, 128, time / 1000, time % 1000);
-				snprintf(newFileName, sizeof(newFileName), "%s%s.txt", _logDir, str);
-				if (rename(_fileName, newFileName) != 0)
-				{
-					printf("Renamed failed %s.\n", newFileName);
-				}
-				_fileName[0] = 0;
-				_file = NULL;
-			}
-		}
-	}
-	return size;
+#if defined(_WIN32) || defined(_WIN64)
+	return (unsigned long long)GetTickCount64();
+#else
+	struct timespec ts;
+	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+		return (unsigned long long)getSystemTimeMs();
+	return (unsigned long long)ts.tv_sec * 1000ULL + (unsigned long long)(ts.tv_nsec / 1000000);
+#endif
 }
 
 static void getIso8601Format(char* buf, size_t len, time_t time1, int ms)
 {
-	struct tm* ptm = localtime(&time1);
+	struct tm tmv;
 #if defined(_WIN32) || defined(_WIN64)
-	long tzOff;
 	_tzset();
-	tzOff = -_timezone; // 秒（_timezone 为 UTC-本地，取负即本地偏移）
+	localtime_s(&tmv, &time1);
+	long tzOff = -_timezone; // 秒（_timezone 为 UTC-本地，取负即本地偏移）
 #else
-	long tzOff = ptm->tm_gmtoff;
+	localtime_r(&time1, &tmv);
+	long tzOff = tmv.tm_gmtoff;
 #endif
 	long offSec = tzOff < 0 ? -tzOff : tzOff;
 	snprintf(buf, len, "%04d-%02d-%02dT%02d:%02d:%02d.%03d%c%02ld:%02ld",
-		ptm->tm_year + 1900, ptm->tm_mon + 1, ptm->tm_mday,
-		ptm->tm_hour, ptm->tm_min, ptm->tm_sec, ms,
+		tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+		tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms,
 		tzOff < 0 ? '-' : '+', offSec / 3600, (offSec % 3600) / 60);
 }
 
 static void getTimeFileFormat(char* buf, size_t len, time_t time1, int ms)
 {
-	struct tm* ptm = localtime(&time1);
+	struct tm tmv;
+#if defined(_WIN32) || defined(_WIN64)
+	_tzset();
+	localtime_s(&tmv, &time1);
+#else
+	localtime_r(&time1, &tmv);
+#endif
 	snprintf(buf, len, "%04d-%02d-%02dT%02d_%02d_%02d.%03d",
-		ptm->tm_year + 1900, ptm->tm_mon + 1, ptm->tm_mday,
-		ptm->tm_hour, ptm->tm_min, ptm->tm_sec, ms);
+		tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+		tmv.tm_hour, tmv.tm_min, tmv.tm_sec, ms);
 }
 
 static int createMultiLevelDir(const char* dir)
 {
 	size_t dirPathLen = strlen(dir);
-	if (dirPathLen > MAX_PATH_LEN)
-	{
+	if (dirPathLen >= MAX_PATH_LEN)
 		return -1;
-	}
 	char tmpDirPath[MAX_PATH_LEN] = { 0 };
-	for (int i = 0; i < dirPathLen; ++i)
+	for (size_t i = 0; i < dirPathLen; ++i)
 	{
 		tmpDirPath[i] = dir[i];
 		if (tmpDirPath[i] == '\\' || tmpDirPath[i] == '/')
@@ -356,14 +680,13 @@ static int createMultiLevelDir(const char* dir)
 			{
 				int ret = MKDIR(tmpDirPath);
 				if (ret != 0)
-				{
 					return -1;
-				}
 			}
 		}
 	}
 	return 0;
 }
+
 static time_t getSystemTimeMs(void)
 {
 #if defined(_WIN32) || defined(_WIN64)
@@ -382,9 +705,9 @@ static void cleanDirectory(const char* path)
 {
 #if defined(_WIN32) || defined(_WIN64)
 	int fileCount = 0;
-	TCHAR earlyfile[260] = { 0 };
+	char earlyfile[260] = { 0 };
 	time_t current_time, earliest_time = INT64_MAX;
-	char pattern[1024];
+	char pattern[MAX_PATH_LEN + 8];
 	snprintf(pattern, sizeof(pattern), "%s\\*", path);
 	WIN32_FIND_DATA data;
 	HANDLE h = FindFirstFile(pattern, &data);
@@ -402,7 +725,6 @@ static void cleanDirectory(const char* path)
 					earliest_time = current_time;
 					strcpy(earlyfile, data.cFileName);
 				}
-
 				fileCount++;
 			}
 		}
@@ -410,8 +732,7 @@ static void cleanDirectory(const char* path)
 	FindClose(h);
 	if (fileCount > _maxBackups)
 	{
-		char fileName[1024];
-		time_t time = getSystemTimeMs();
+		char fileName[1600];
 		snprintf(fileName, sizeof(fileName), "%s%s", _logDir, earlyfile);
 		DeleteFile(fileName);
 	}
@@ -435,7 +756,6 @@ static void cleanDirectory(const char* path)
 					earliest_time = current_time;
 					strcpy(earlyfile, entry->d_name);
 				}
-
 				fileCount++;
 			}
 		}
@@ -443,8 +763,7 @@ static void cleanDirectory(const char* path)
 	closedir(dir);
 	if (fileCount > _maxBackups)
 	{
-		char fileName[1024];
-		time_t time = getSystemTimeMs();
+		char fileName[1600];
 		snprintf(fileName, sizeof(fileName), "%s%s", _logDir, earlyfile);
 		unlink(fileName);
 	}
@@ -470,9 +789,6 @@ static time_t timeFileFormatToTimestampMs(const char* filename)
 	tm_time.tm_isdst = -1;
 	time_t seconds = mktime(&tm_time);
 	if (seconds == (time_t)-1)
-	{
-
 		return -1;
-	}
 	return (time_t)seconds * 1000LL + milli;
 }

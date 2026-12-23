@@ -1,6 +1,6 @@
 # cbase — C 语言基础库
 
-跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、异步日志、崩溃转储、HTTP 接入服务器、代码段计时。
+跨平台 C 基础库：哈希字典、循环队列、线程安全消息队列、动态数组、对象池、线程/锁封装、同步日志、崩溃转储、HTTP 接入服务器、代码段计时。
 仅依赖 libc + pthread/Win32 API，C11，无第三方依赖。
 
 ## 模块
@@ -14,7 +14,7 @@
 | array | `array.h` | 动态数组（append/extend/remove_at，静态构造 `array_from`） |
 | objpool | `objpool.h` | 定长对象池（阻塞/带超时 acquire） |
 | thread | `thread.h` | 跨平台线程/互斥/条件变量/信号量/读写锁封装（Win32 API / pthread） |
-| log | `log.h` | 异步日志（分级、大小切割、历史备份，ERROR 以上同步落盘） |
+| log | `log.h` | 同步加锁日志（全局 256 KiB 缓冲、raw fd、分级、大小切割、历史备份，ERROR 以上立即刷出，无后台日志线程） |
 | dump | `dump.h` | 崩溃转储（Windows：DbgHelp minidump `.dmp`；Linux/macOS：信号处理器写文本转储 `.dmp.txt`，含信号/寄存器/回溯/内存映射；分析办法见下文「崩溃转储 dump」） |
 | codetime | `codetime.h` | 代码段计时（滑动平均） |
 | bigint | `bigint.h` | 无符号任意精度大整数（外部缓冲绑定、内部零分配，uint32 limb 低位在前） |
@@ -27,11 +27,11 @@
 
 | 平台 | 编译器 | 状态 |
 |---|---|---|
-| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（26 项测试 + ctest + mq 多线程压力全过） |
-| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（26 项测试全过） |
-| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
-| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
-| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（26 项测试 + mq 多线程压力全过） |
+| Linux x86_64 | gcc 15.2（O0/O2/O3 + ASan + UBSan + 静态/动态库）、clang 21 | ✅ 已实测（27 项测试 + ctest + mq 多线程压力全过） |
+| Linux aarch64 | gcc 7.5 / glibc 2.27（RK3328 板载原生构建） | ✅ 已实测（27 项测试全过） |
+| Windows x64 | MSVC 2022 原生（cl /utf-8 /O2） | ✅ 已实测（27 项测试 + mq 多线程压力全过） |
+| Windows x64 / ARM64 | zig cc（mingw 头 + Win32 CRT，PE32+） | ✅ 已实测（27 项测试 + mq 多线程压力全过） |
+| Windows x64 | mingw-w64 gcc 13（posix 线程变体，mingw-w64 13.0.0 头/CRT） | ✅ 已实测（27 项测试 + mq 多线程压力全过） |
 | macOS | clang | 源码级支持（pthread 路径，未实测） |
 
 ## 接入方式
@@ -248,7 +248,7 @@ int main(void)
 
 - `mq_pop` 在 GCC/Clang 下是 statement expression，可整体求值（`int v = mq_pop(q);`、`s += mq_pop(q);` 均可）；**消费循环必须带花括号**：MSVC 分支的 mq_pop 是两条语句形态，写在无花括号的 `for`/`while` 循环体里时 unlock 会逃出循环体，导致持锁跨轮死锁（tests/mq44.c 为回归哨兵）。`mq_push` 值无意义。`mq_try_push(q, e)` / `mq_try_pop(q, e)` 可用于判断，但 `e` 必须是可取地址的左值变量。
 - `objpool` 的 buffer 由调用方提供且不随 `objpool_destroy` 释放；池满时 `objpool_release` 丢弃该次归还并打印告警（不会越界写），但同对象未满时重复释放无法检出，仍属调用方错误。
-- log 的时间戳时区后缀取本机时区（ISO 8601 偏移，如 `+08:00`）。
+- log 采用 zap/glog 式同步路径：调用线程锁外过滤/格式化，锁内追加全局 256 KiB 缓冲，缓冲满、超过 30 秒后的下一次写入、ERROR 及以上、正常退出（atexit）时 raw fd 写出；不再创建 `writeThread`，也没有显式 flush 接口，`_Exit`/崩溃会丢未刷出的 WARN/INFO 尾部。ERROR 及以上刷出缓冲并写当前行；所有日志仍同步写控制台（raw write）。时间戳时区后缀取本机时区（ISO 8601 偏移，如 `+08:00`）。`LOG_SET_LOCK` 可在首次配置/日志前注入锁回调（cogo 宿主传 `cogo_mutex`；不调用则用内部 OS 锁）；cogo 下必须先 `cogo_hook_install(COGO_HOOK_TARGET_FILE)`，日志文件在第一次写出时延迟打开。cogo FILE hook 不覆盖 stdout、`fsync` 以及 `rename`/`mkdir` 等元数据操作。
 - map 遍历下标从 **0** 开始到 `cap()-1`（下标 `cap()` 的末槽是宏用工作槽，不是数据槽）。
 - **map 结构体键必须全字节确定**：键按全字节哈希（murmur）+ `memcmp` 判等，结构体 padding 参与其中。**不要把复合字面量直接赋给键变量**（`A a = {0}; a = (A){...};` 在 MSVC 下 padding 是栈残留，同值两变量字节不同即视为不同键，且静默查不到）；正确写法是 `memset` 零初始化后逐字段赋值，插入与查询两侧统一：
   ```c
